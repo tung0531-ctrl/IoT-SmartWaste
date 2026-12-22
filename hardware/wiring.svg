@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="860" viewBox="0 0 1200 860" font-family="Segoe UI, Arial, sans-serif" font-size="14">
+  <rect width="1200" height="860" fill="#ffffff"/>
+  <text x="600" y="36" text-anchor="middle" font-size="22" font-weight="700">Smart Waste – sơ đồ đấu nối ESP32 DevKit V1 (30 chân)</text>
+  <text x="600" y="60" text-anchor="middle" fill="#555">Cấp nguồn 5 V qua cổng USB của ESP32. Mọi GND nối chung. Chấm tròn = điểm nối.</text>
+
+  <!-- ESP32 board -->
+  <rect x="470" y="120" width="220" height="530" rx="10" fill="#1f3b63"/>
+  <rect x="535" y="128" width="90" height="70" rx="4" fill="#c9ced6"/>
+  <text x="580" y="168" text-anchor="middle" font-weight="700">ESP32</text>
+  <text x="600" y="640" text-anchor="middle" fill="#fff" font-size="12">USB (5 V)</text>
+  <g fill="#fff" font-size="13">
+    <!-- left pins: y = 220 + 30*i -->
+    <text x="482" y="224">EN</text><text x="482" y="254">VP</text><text x="482" y="284">VN</text>
+    <text x="482" y="314" fill="#ffd27a">D34</text><text x="482" y="344">D35</text>
+    <text x="482" y="374" fill="#ffd27a">D32</text><text x="482" y="404" fill="#ffd27a">D33</text>
+    <text x="482" y="434" fill="#ffd27a">D25</text><text x="482" y="464" fill="#ffd27a">D26</text>
+    <text x="482" y="494" fill="#ffd27a">D27</text><text x="482" y="524">D14</text><text x="482" y="554">D12</text>
+    <text x="482" y="584">D13</text><text x="482" y="614" fill="#ffd27a">GND</text>
+    <!-- right pins -->
+    <text x="678" y="224" text-anchor="end" fill="#ffd27a">D23</text><text x="678" y="254" text-anchor="end">D22</text>
+    <text x="678" y="284" text-anchor="end">TX0</text><text x="678" y="314" text-anchor="end">RX0</text>
+    <text x="678" y="344" text-anchor="end">D21</text><text x="678" y="374" text-anchor="end">D19</text>
+    <text x="678" y="404" text-anchor="end" fill="#ffd27a">D18</text><text x="678" y="434" text-anchor="end">D5</text>
+    <text x="678" y="464" text-anchor="end">TX2</text><text x="678" y="494" text-anchor="end">RX2</text>
+    <text x="678" y="524" text-anchor="end">D4</text><text x="678" y="554" text-anchor="end">D2</text>
+    <text x="678" y="584" text-anchor="end">D15</text><text x="678" y="614" text-anchor="end" fill="#ffd27a">GND</text>
+  </g>
+  <circle cx="470" cy="645" r="5" fill="#d33"/>
+  <text x="482" y="644" font-size="13" fill="#ff8080">VIN</text>
+  <g fill="#ffd27a">
+    <circle cx="470" cy="310" r="4"/><circle cx="470" cy="370" r="4"/><circle cx="470" cy="400" r="4"/>
+    <circle cx="470" cy="430" r="4"/><circle cx="470" cy="460" r="4"/><circle cx="470" cy="490" r="4"/>
+    <circle cx="470" cy="610" r="4"/><circle cx="690" cy="220" r="4"/><circle cx="690" cy="400" r="4"/>
+    <circle cx="690" cy="610" r="4"/>
+  </g>
+
+  <!-- left GND rail -->
+  <g stroke="#222" stroke-width="3" fill="none">
+    <polyline points="120,370 120,610 470,610"/>
+  </g>
+  <text x="112" y="600" text-anchor="end" font-size="12">GND</text>
+
+  <!-- LED rows: pin -> 220R -> LED anode ; LED cathode -> GND rail -->
+  <g stroke-width="3" fill="none">
+    <polyline points="470,370 390,370" stroke="#d33"/><polyline points="330,370 290,370" stroke="#d33"/><polyline points="250,370 120,370" stroke="#222"/>
+    <polyline points="470,400 390,400" stroke="#d9a400"/><polyline points="330,400 290,400" stroke="#d9a400"/><polyline points="250,400 120,400" stroke="#222"/>
+    <polyline points="470,430 390,430" stroke="#2a9d3a"/><polyline points="330,430 290,430" stroke="#2a9d3a"/><polyline points="250,430 120,430" stroke="#222"/>
+    <polyline points="470,460 330,460" stroke="#7b3fb5"/><polyline points="270,460 120,460" stroke="#222"/>
+    <polyline points="470,490 330,490" stroke="#1f77b4"/><polyline points="270,490 120,490" stroke="#222"/>
+  </g>
+  <!-- resistors 220R -->
+  <g fill="#f3e3c3" stroke="#8a6d3b" stroke-width="2">
+    <rect x="330" y="362" width="60" height="16" rx="3"/><rect x="330" y="392" width="60" height="16" rx="3"/><rect x="330" y="422" width="60" height="16" rx="3"/>
+  </g>
+  <g font-size="11" text-anchor="middle"><text x="360" y="358">220 Ω</text><text x="360" y="388">220 Ω</text><text x="360" y="418">220 Ω</text></g>
+  <!-- LEDs (anode on the right, cathode on the left) -->
+  <g stroke="#222" stroke-width="2">
+    <polygon points="290,360 290,380 255,370" fill="#ff6b6b"/><line x1="252" y1="358" x2="252" y2="382"/>
+    <polygon points="290,390 290,410 255,400" fill="#ffd34d"/><line x1="252" y1="388" x2="252" y2="412"/>
+    <polygon points="290,420 290,440 255,430" fill="#6bd66b"/><line x1="252" y1="418" x2="252" y2="442"/>
+  </g>
+  <g font-size="12"><text x="150" y="364">LED đỏ</text><text x="150" y="394">LED vàng</text><text x="150" y="424">LED xanh</text></g>
+  <!-- push button -->
+  <g stroke="#222" stroke-width="2" fill="none">
+    <circle cx="330" cy="460" r="3" fill="#222"/><circle cx="270" cy="460" r="3" fill="#222"/>
+    <line x1="268" y1="448" x2="332" y2="448"/><line x1="300" y1="448" x2="300" y2="440"/><line x1="288" y1="440" x2="312" y2="440"/>
+  </g>
+  <text x="150" y="455" font-size="12">Nút "đã thu"</text>
+  <!-- reed switch -->
+  <g stroke="#222" stroke-width="2" fill="none">
+    <rect x="270" y="480" width="60" height="20" rx="10" fill="#e8f1fb"/><line x1="280" y1="490" x2="298" y2="487"/><line x1="302" y1="493" x2="320" y2="490"/>
+  </g>
+  <text x="150" y="485" font-size="12">Reed (nắp)</text>
+  <g fill="#222"><circle cx="120" cy="400" r="4"/><circle cx="120" cy="430" r="4"/><circle cx="120" cy="460" r="4"/><circle cx="120" cy="490" r="4"/></g>
+
+  <!-- HC-SR04 module -->
+  <rect x="980" y="390" width="170" height="200" rx="8" fill="#2c6fb7"/>
+  <circle cx="1080" cy="445" r="32" fill="#c9ced6" stroke="#888"/><circle cx="1080" cy="535" r="32" fill="#c9ced6" stroke="#888"/>
+  <text x="1065" y="382" text-anchor="middle" font-weight="700">HC-SR04 (5 V)</text>
+  <g font-size="12" fill="#fff"><text x="990" y="424">VCC</text><text x="990" y="474">TRIG</text><text x="990" y="524">ECHO</text><text x="990" y="574">GND</text></g>
+  <g fill="#fff" stroke="#222"><circle cx="980" cy="420" r="4"/><circle cx="980" cy="470" r="4"/><circle cx="980" cy="520" r="4"/><circle cx="980" cy="570" r="4"/></g>
+
+  <!-- 5V: VIN -> around the bottom -> HC-SR04 VCC -->
+  <polyline points="470,645 450,645 450,770 1175,770 1175,360 950,360 950,420 980,420" stroke="#d33" stroke-width="3" fill="none"/>
+  <text x="800" y="762" fill="#d33" font-size="13">5 V (VIN → VCC cảm biến)</text>
+  <!-- TRIG: D23 -->
+  <polyline points="690,220 850,220 850,470 980,470" stroke="#f08a24" stroke-width="3" fill="none"/>
+  <text x="700" y="212" fill="#f08a24" font-size="13">TRIG → D23 (GPIO23)</text>
+  <!-- ECHO with divider: ECHO -1k- node -> D18 ; node -2k- GND -->
+  <polyline points="980,520 930,520" stroke="#2a9d3a" stroke-width="3" fill="none"/>
+  <rect x="870" y="512" width="60" height="16" rx="3" fill="#f3e3c3" stroke="#8a6d3b" stroke-width="2"/>
+  <text x="900" y="506" text-anchor="middle" font-size="11">R1 = 1,5 kΩ</text>
+  <polyline points="870,520 790,520 790,400 690,400" stroke="#2a9d3a" stroke-width="3" fill="none"/>
+  <circle cx="790" cy="520" r="5" fill="#2a9d3a"/>
+  <text x="700" y="392" fill="#2a9d3a" font-size="13">ECHO ≈3,0 V → D18 (GPIO18)</text>
+  <polyline points="790,520 790,560" stroke="#2a9d3a" stroke-width="3" fill="none"/>
+  <rect x="782" y="560" width="16" height="60" rx="3" fill="#f3e3c3" stroke="#8a6d3b" stroke-width="2"/>
+  <text x="806" y="595" font-size="11">R2 = 2,2 kΩ</text>
+  <!-- right GND line -->
+  <polyline points="690,610 720,610 720,690 940,690 940,570 980,570" stroke="#222" stroke-width="3" fill="none"/>
+  <polyline points="790,620 790,690" stroke="#222" stroke-width="3" fill="none"/>
+  <circle cx="790" cy="690" r="5" fill="#222"/>
+  <text x="730" y="710" font-size="12">GND chung</text>
+
+  <!-- notes -->
+  <rect x="20" y="70" width="430" height="250" rx="8" fill="#f6f7f9" stroke="#ccd"/>
+  <g font-size="13">
+    <text x="34" y="96" font-weight="700">Bảng chân</text>
+    <text x="34" y="120">HC-SR04 TRIG → GPIO23 (báo cáo cũ: GPIO5 là chân khởi động)</text>
+    <text x="34" y="142">ECHO → R1 1,5 kΩ → GPIO18; điểm giữa → R2 2,2 kΩ → GND</text>
+    <text x="34" y="164">Reed switch nắp → GPIO27 và GND (đóng khi nắp đóng)</text>
+    <text x="34" y="186">Nút "đã thu" → GPIO26 và GND</text>
+    <text x="34" y="208">LED xanh / vàng / đỏ → GPIO25 / 33 / 32 qua 220 Ω</text>
+    <text x="34" y="230">Đo pin 18650 (tùy chọn) → GPIO34, chia áp 2,2 kΩ / 2,2 kΩ</text>
+    <text x="34" y="252">HC-SR04 VCC → VIN (5 V), GND → GND</text>
+    <text x="34" y="280" fill="#a33">Né: GPIO0, 2, 5, 12, 15 (khởi động), 6–11 (flash),</text>
+    <text x="34" y="300" fill="#a33">1, 3 (Serial); 34–39 chỉ là chân đọc vào.</text>
+  </g>
+  <!-- resistor calculations -->
+  <rect x="868" y="76" width="322" height="262" rx="8" fill="#fff8e6" stroke="#e0c27a"/>
+  <g font-size="12">
+    <text x="880" y="98" font-weight="700" font-size="13">Tính toán điện trở</text>
+    <text x="880" y="120" font-weight="600">Cầu chia áp ECHO (R1 1,5 kΩ, R2 2,2 kΩ)</text>
+    <text x="880" y="139">V = 5 × 2,2 / (1,5 + 2,2) ≈ 2,97 V</text>
+    <text x="880" y="158">ESP32 hiểu mức cao từ ~2,5 V, chịu tối đa 3,6 V</text>
+    <text x="880" y="177">Dòng qua cầu ≈ 5 V / 3,7 kΩ ≈ 1,4 mA</text>
+    <text x="880" y="196" fill="#a33">Không dùng 680 Ω + 1,5 kΩ: ra 3,44 V, quá 3,3 V</text>
+    <text x="880" y="222" font-weight="600">LED nối GPIO 3,3 V qua 220 Ω</text>
+    <text x="880" y="241">Đỏ, vàng (~2,0 V): (3,3 − 2,0) / 220 ≈ 6 mA</text>
+    <text x="880" y="260">Xanh lá thường (~2,1 V): ≈ 5 mA</text>
+    <text x="880" y="279">Xanh lá rất sáng (~3,0 V) mà mờ: đổi sang 100 Ω</text>
+    <text x="880" y="298">→ (3,3 − 3,0) / 100 ≈ 3 mA</text>
+    <text x="880" y="317">Mỗi chân ESP32 nên ≤ 20 mA → đều đạt</text>
+  </g>
+  <rect x="20" y="700" width="420" height="140" rx="8" fill="#f6f7f9" stroke="#ccd"/>
+  <g font-size="13">
+    <text x="34" y="726" font-weight="700">Lưu ý khi lắp</text>
+    <text x="34" y="750">• LED: chân dài (+) về phía điện trở, chân ngắn (−) về GND.</text>
+    <text x="34" y="772">• Nút và reed không cần điện trở: code bật kéo lên bên trong.</text>
+    <text x="34" y="794">• Đo điểm giữa R1–R2 bằng đồng hồ: ≤ 3,3 V, không được 5 V.</text>
+    <text x="34" y="816">• Nam châm gắn trên nắp, reed trên thân thùng, chạm nhau khi đóng.</text>
+  </g>
+</svg>

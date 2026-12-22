@@ -1,0 +1,11 @@
+# Backend đọc/ghi toàn bộ cây chủ đề
+user backend
+topic readwrite smartwaste/#
+
+# Mỗi thùng có tài khoản riêng, tên tài khoản = mã thùng (%u), chỉ chạm được chủ đề của chính nó
+pattern write smartwaste/bins/%u/telemetry
+pattern write smartwaste/bins/%u/event
+pattern write smartwaste/bins/%u/status
+pattern write smartwaste/bins/%u/reply
+pattern read smartwaste/bins/%u/config
+pattern read smartwaste/bins/%u/cmd

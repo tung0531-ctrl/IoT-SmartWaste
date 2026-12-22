@@ -1,0 +1,16 @@
+# Secret: KHÔNG đưa lên Git (xem SYSTEM.md mục 10)
+SECRETS.local.md
+*.local.md
+.env
+.env.*
+!.env.example
+broker/passwd
+broker/data/
+
+# Sinh ra khi cài đặt / build
+node_modules/
+web/.next/
+web/next-env.d.ts
+*.tsbuildinfo
+__pycache__/
+build/

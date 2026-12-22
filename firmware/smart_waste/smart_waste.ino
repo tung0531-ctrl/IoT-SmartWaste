@@ -1,0 +1,441 @@
+// Smart Waste – firmware cho ESP32 DevKit (WROOM-32), lõi Arduino ESP32 3.x/4.x.
+// Thư viện cần cài: ArduinoJson (7.x). MQTT dùng thư viện esp-mqtt có sẵn trong lõi ESP32.
+//
+// Luồng: mỗi 10 s, nếu nắp đóng thì đo 5 lần lấy trung vị -> kiểm tra hợp lệ (OK/SUSPECT)
+// -> tính mức đầy -> đưa vào hàng đợi khi đến chu kỳ, đổi >= 5% hoặc qua ngưỡng
+// -> gửi MQTT QoS 1, chỉ xoá khỏi hàng đợi khi broker xác nhận (PUBACK).
+// Mất Wi-Fi/broker: vẫn đo, mẫu nằm trong hàng đợi RAM và được gửi bù khi có mạng lại.
+
+#include <WiFi.h>
+#include <WebServer.h>
+#include <Preferences.h>
+#include <ArduinoJson.h>
+#include "mqtt_client.h"
+#include "record.h"
+
+// ---------- Chân (né GPIO0, 2, 5, 12, 15, 6–11, 1, 3) ----------
+constexpr int PIN_TRIG = 23;        // HC-SR04 TRIG
+constexpr int PIN_ECHO = 18;        // HC-SR04 ECHO qua cầu chia áp 1,5k/2,2k (~3,0 V)
+constexpr int PIN_LID = 27;         // reed switch -> GND, LOW = nắp đóng
+constexpr int PIN_BUTTON = 26;      // nút "đã thu" -> GND, LOW = đang nhấn
+constexpr int PIN_LED_GREEN = 25;
+constexpr int PIN_LED_YELLOW = 33;
+constexpr int PIN_LED_RED = 32;
+constexpr int PIN_BATTERY = 34;     // chia áp 2,2k/2,2k (tỉ lệ 2), chỉ dùng khi chạy pin 18650
+constexpr bool HAS_BATTERY_DIVIDER = false;
+
+// ---------- Thông số xử lý ----------
+constexpr uint32_t SAMPLE_INTERVAL_MS = 10000;
+constexpr float CHANGE_PCT = 5;      // gửi ngay khi mức đầy đổi từ 5%
+constexpr float JUMP_PCT = 30;       // thay đổi đột ngột cần xác nhận
+constexpr float CONFIRM_PCT = 5;     // 2 mẫu liên tiếp lệch < 5% thì coi là thật
+constexpr float CALIB_TOLERANCE_CM = 3;
+constexpr size_t QUEUE_SIZE = 200;   // khoảng 3 giờ mẫu định kỳ 60 s
+constexpr uint32_t ACK_TIMEOUT_MS = 5000;
+constexpr uint32_t DEBOUNCE_MS = 50;
+const char *AP_PASSWORD = "12345678";  // mật khẩu Wi-Fi cài đặt, nên đổi
+
+// ---------- Cấu hình lưu trong flash ----------
+struct Settings {
+  String ssid, pass, host, code, mqttPass;
+  uint16_t port = 1883;
+  float emptyCm = 50, fullCm = 10;   // H_rỗng, H_đầy (server gửi xuống sau hiệu chuẩn)
+  int warnPct = 70, fullPct = 85, periodS = 60;
+} cfg;
+Preferences prefs;
+uint32_t bootId = 0;
+
+void loadSettings() {
+  prefs.begin("sw", false);
+  cfg.ssid = prefs.getString("ssid", "");
+  cfg.pass = prefs.getString("pass", "");
+  cfg.host = prefs.getString("host", "");
+  cfg.port = prefs.getUShort("port", 1883);
+  cfg.code = prefs.getString("code", "");
+  cfg.mqttPass = prefs.getString("mpass", "");
+  cfg.emptyCm = prefs.getFloat("empty", 50);
+  cfg.fullCm = prefs.getFloat("full", 10);
+  cfg.warnPct = prefs.getInt("warn", 70);
+  cfg.fullPct = prefs.getInt("fullp", 85);
+  cfg.periodS = prefs.getInt("period", 60);
+  bootId = prefs.getUInt("boot", 0) + 1;  // tăng mỗi lần khởi động để server phân biệt seq
+  prefs.putUInt("boot", bootId);
+}
+
+// ---------- Trang cài đặt Wi-Fi (giống bài 5 câu c) ----------
+WebServer web(80);
+
+String htmlEscape(const String &s) {
+  String out;
+  for (char c : s) {
+    if (c == '&') out += "&amp;";
+    else if (c == '<') out += "&lt;";
+    else if (c == '>') out += "&gt;";
+    else if (c == '"') out += "&quot;";
+    else out += c;
+  }
+  return out;
+}
+
+void handlePortalForm() {
+  String page =
+    "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
+    "<title>Smart Waste</title><style>body{font-family:sans-serif;max-width:420px;margin:24px auto;padding:0 12px}"
+    "label{display:block;margin-top:12px}input{width:100%;padding:8px;box-sizing:border-box}"
+    "button{margin-top:16px;padding:10px 16px}</style></head><body><h2>Cài đặt thùng rác</h2>"
+    "<form method='POST' action='/save'>"
+    "<label>Tên Wi-Fi (2.4 GHz)<input name='ssid' required value='" + htmlEscape(cfg.ssid) + "'></label>"
+    "<label>Mật khẩu Wi-Fi<input name='pass' type='password'></label>"
+    "<label>Địa chỉ IP máy chạy MQTT broker<input name='host' required value='" + htmlEscape(cfg.host) + "'></label>"
+    "<label>Cổng MQTT<input name='port' type='number' value='" + String(cfg.port) + "'></label>"
+    "<label>Mã thùng (cũng là tài khoản MQTT)<input name='code' required value='" + htmlEscape(cfg.code) + "'></label>"
+    "<label>Mật khẩu MQTT của thùng<input name='mpass' type='password' required></label>"
+    "<button type='submit'>Lưu và khởi động lại</button></form></body></html>";
+  web.send(200, "text/html; charset=utf-8", page);
+}
+
+void handlePortalSave() {
+  String ssid = web.arg("ssid"), host = web.arg("host"), code = web.arg("code");
+  ssid.trim(); host.trim(); code.trim();
+  long port = web.arg("port").toInt();
+  if (ssid.isEmpty() || host.isEmpty() || code.isEmpty() || code.length() > 32 ||
+      code.indexOf('/') >= 0 || code.indexOf('+') >= 0 || code.indexOf('#') >= 0) {
+    web.send(400, "text/plain; charset=utf-8", "Thiếu thông tin hoặc mã thùng chứa ký tự / + #");
+    return;
+  }
+  prefs.putString("ssid", ssid);
+  prefs.putString("pass", web.arg("pass"));
+  prefs.putString("host", host);
+  prefs.putUShort("port", (port > 0 && port < 65536) ? port : 1883);
+  prefs.putString("code", code);
+  prefs.putString("mpass", web.arg("mpass"));
+  web.send(200, "text/html; charset=utf-8",
+           "<meta charset='utf-8'><h2>Đã lưu. Thiết bị đang khởi động lại...</h2>");
+  Serial.println("Da luu cau hinh, khoi dong lai.");
+  delay(1500);
+  ESP.restart();
+}
+
+void runPortal() {
+  String apName = "SmartWaste-" + String((uint32_t)ESP.getEfuseMac() & 0xFFFF, HEX);
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(apName.c_str(), AP_PASSWORD);
+  web.on("/", HTTP_GET, handlePortalForm);
+  web.on("/save", HTTP_POST, handlePortalSave);
+  web.begin();
+  Serial.printf("Che do cai dat: Wi-Fi %s, mat khau %s, mo http://%s\n",
+                apName.c_str(), AP_PASSWORD, WiFi.softAPIP().toString().c_str());
+  for (;;) {
+    web.handleClient();
+    digitalWrite(PIN_LED_YELLOW, (millis() / 500) % 2);  // vàng nhấp nháy = đang chờ cài đặt
+    delay(2);
+  }
+}
+
+// ---------- Đo khoảng cách ----------
+float pingOnce() {
+  digitalWrite(PIN_TRIG, LOW);
+  delayMicroseconds(2);
+  digitalWrite(PIN_TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(PIN_TRIG, LOW);
+  unsigned long us = pulseIn(PIN_ECHO, HIGH, 26000);  // 26 ms ~ 4,4 m
+  if (us == 0) return NAN;
+  float d = us * 0.0343f / 2.0f;
+  return (d < 2 || d > 400) ? NAN : d;  // ngoài tầm đo HC-SR04 thì bỏ
+}
+
+// 5 lần đo, cần ít nhất 3 lần hợp lệ, trả về trung vị
+float measureMedian() {
+  float v[5];
+  int n = 0;
+  for (int i = 0; i < 5; i++) {
+    float d = pingOnce();
+    if (!isnan(d)) v[n++] = d;
+    delay(60);  // chờ tiếng vọng cũ tắt
+  }
+  if (n < 3) return NAN;
+  std::sort(v, v + n);
+  return v[n / 2];
+}
+
+bool lidClosed() { return digitalRead(PIN_LID) == LOW; }
+
+// ---------- Hàng đợi gửi ----------
+Record queue_[QUEUE_SIZE];
+size_t qHead = 0, qCount = 0;
+bool inflight = false;  // bản ghi ở đầu hàng đợi đang chờ PUBACK
+uint32_t nextSeq = 1;
+
+void enqueue(Record r) {
+  r.seq = nextSeq++;
+  r.ms = millis();
+  if (qCount == QUEUE_SIZE) {  // đầy: bỏ mẫu cũ nhất
+    inflight = false;
+    qHead = (qHead + 1) % QUEUE_SIZE;
+    qCount--;
+  }
+  queue_[(qHead + qCount) % QUEUE_SIZE] = r;
+  qCount++;
+}
+
+// ---------- MQTT ----------
+esp_mqtt_client_handle_t mqtt = nullptr;
+volatile bool mqttUp = false;
+volatile int ackedMsgId = -1;
+int inflightMsgId = -1;
+uint32_t inflightAt = 0;
+String topicBase, mqttUri, willTopic;
+
+struct InMsg {
+  char topic[96];
+  char data[400];
+};
+QueueHandle_t inbox;
+
+void onMqtt(void *, esp_event_base_t, int32_t eventId, void *eventData) {
+  auto e = (esp_mqtt_event_handle_t)eventData;
+  switch ((esp_mqtt_event_id_t)eventId) {
+    case MQTT_EVENT_CONNECTED:
+      mqttUp = true;
+      esp_mqtt_client_subscribe(mqtt, (topicBase + "/config").c_str(), 1);
+      esp_mqtt_client_subscribe(mqtt, (topicBase + "/cmd").c_str(), 1);
+      esp_mqtt_client_publish(mqtt, willTopic.c_str(), "online", 0, 1, 1);
+      break;
+    case MQTT_EVENT_DISCONNECTED:
+      mqttUp = false;
+      break;
+    case MQTT_EVENT_PUBLISHED:
+      ackedMsgId = e->msg_id;
+      break;
+    case MQTT_EVENT_DATA: {
+      // chỉ nhận bản tin nhỏ, gửi trọn trong một lần
+      if (e->current_data_offset != 0 || e->total_data_len != e->data_len) break;
+      if (e->topic_len >= (int)sizeof(InMsg::topic) || e->data_len >= (int)sizeof(InMsg::data)) break;
+      InMsg m;
+      memcpy(m.topic, e->topic, e->topic_len);
+      m.topic[e->topic_len] = 0;
+      memcpy(m.data, e->data, e->data_len);
+      m.data[e->data_len] = 0;
+      xQueueSend(inbox, &m, 0);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+void startMqtt() {
+  topicBase = "smartwaste/bins/" + cfg.code;
+  willTopic = topicBase + "/status";
+  mqttUri = "mqtt://" + cfg.host + ":" + String(cfg.port);
+  esp_mqtt_client_config_t m = {};
+  m.broker.address.uri = mqttUri.c_str();
+  m.credentials.username = cfg.code.c_str();
+  m.credentials.client_id = cfg.code.c_str();
+  m.credentials.authentication.password = cfg.mqttPass.c_str();
+  m.session.keepalive = 30;  // broker báo offline (LWT) sau khoảng 45 s mất liên lạc
+  m.session.last_will.topic = willTopic.c_str();
+  m.session.last_will.msg = "offline";
+  m.session.last_will.msg_len = 7;
+  m.session.last_will.qos = 1;
+  m.session.last_will.retain = 1;
+  m.network.reconnect_timeout_ms = 5000;
+  mqtt = esp_mqtt_client_init(&m);
+  esp_mqtt_client_register_event(mqtt, MQTT_EVENT_ANY, onMqtt, nullptr);
+  esp_mqtt_client_start(mqtt);
+}
+
+String fmt(float v) { return isnan(v) ? String("null") : String(v, 1); }
+
+String recordJson(const Record &r) {
+  uint32_t age = millis() - r.ms;  // server tính measured_at = lúc nhận - age_ms
+  String s = "{\"boot_id\":" + String(bootId) + ",\"seq\":" + String(r.seq) + ",\"age_ms\":" + String(age);
+  if (r.kind == COLLECTION) return s + ",\"type\":\"COLLECTION\"}";
+  s += ",\"distance_cm\":" + fmt(r.distance) + ",\"fill_pct\":" + fmt(r.fill);
+  s += ",\"lid_open\":" + String(r.quality == Q_LID_OPEN ? "true" : "false");
+  s += ",\"quality\":\"" + String(r.quality == Q_OK ? "OK" : "SUSPECT") + "\"";
+  s += ",\"rssi\":" + String(WiFi.RSSI());
+  float battery = HAS_BATTERY_DIVIDER ? analogReadMilliVolts(PIN_BATTERY) * 2 / 1000.0f : NAN;
+  s += ",\"battery_v\":" + (isnan(battery) ? String("null") : String(battery, 2));
+  return s + ",\"source\":\"REAL\"}";
+}
+
+// Gửi lần lượt từng bản ghi, chờ PUBACK rồi mới gửi bản kế tiếp
+void pumpQueue() {
+  if (inflight) {
+    if (ackedMsgId == inflightMsgId) {
+      qHead = (qHead + 1) % QUEUE_SIZE;
+      qCount--;
+      inflight = false;
+    } else if (!mqttUp || millis() - inflightAt > ACK_TIMEOUT_MS) {
+      inflight = false;  // gửi lại; server bỏ bản trùng theo (boot_id, seq)
+    }
+    return;
+  }
+  if (!mqttUp || qCount == 0) return;
+  const Record &r = queue_[qHead];
+  String topic = topicBase + (r.kind == COLLECTION ? "/event" : "/telemetry");
+  String body = recordJson(r);
+  int id = esp_mqtt_client_publish(mqtt, topic.c_str(), body.c_str(), body.length(), 1, 0);
+  if (id > 0) {
+    inflight = true;
+    inflightMsgId = id;
+    inflightAt = millis();
+  }
+}
+
+void publishReply(const String &json) {
+  if (mqttUp) esp_mqtt_client_publish(mqtt, (topicBase + "/reply").c_str(), json.c_str(), json.length(), 1, 0);
+}
+
+// ---------- Trạng thái đo ----------
+float lastOkFill = NAN, candidateFill = NAN, lastSentFill = NAN;
+bool lidOpenedSinceSample = false;
+int lastSentQuality = -1;
+uint32_t lastSampleAt = 0, lastSentAt = 0;
+bool everSent = false;
+
+int levelOf(float fill) {
+  if (isnan(fill)) return -1;
+  return fill >= cfg.fullPct ? 2 : fill >= cfg.warnPct ? 1 : 0;
+}
+
+void updateLeds() {
+  int level = levelOf(lastOkFill);
+  digitalWrite(PIN_LED_GREEN, level == 0);
+  digitalWrite(PIN_LED_YELLOW, level == 1);
+  digitalWrite(PIN_LED_RED, level == 2);
+}
+
+void takeSample() {
+  Record r{TELEMETRY, Q_OK, 0, 0, NAN, NAN};
+  if (!lidClosed()) {
+    r.quality = Q_LID_OPEN;  // nắp mở: không lấy mẫu mức đầy
+  } else {
+    float d = measureMedian();
+    if (isnan(d) || d > cfg.emptyCm + CALIB_TOLERANCE_CM || d < cfg.fullCm - CALIB_TOLERANCE_CM) {
+      r.quality = Q_SUSPECT;  // timeout hoặc ngoài khoảng hiệu chuẩn
+      r.distance = d;
+    } else {
+      float fill = (cfg.emptyCm - d) / (cfg.emptyCm - cfg.fullCm) * 100.0f;
+      fill = constrain(fill, 0.0f, 100.0f);
+      r.distance = d;
+      r.fill = fill;
+      bool jump = !isnan(lastOkFill) && fabsf(fill - lastOkFill) >= JUMP_PCT;
+      // Nhảy đột ngột mà không ai mở nắp: chờ mẫu kế tiếp xác nhận.
+      // Nắp vừa mở (đổ rác hoặc thu gom) thì chấp nhận ngay, để server nhận ra lần thu gom.
+      if (jump && !lidOpenedSinceSample &&
+          !(!isnan(candidateFill) && fabsf(fill - candidateFill) < CONFIRM_PCT)) {
+        r.quality = Q_SUSPECT;
+        candidateFill = fill;
+      } else {
+        lastOkFill = fill;
+        candidateFill = NAN;
+      }
+    }
+    lidOpenedSinceSample = false;
+  }
+
+  bool due = !everSent || millis() - lastSentAt >= (uint32_t)cfg.periodS * 1000;
+  bool qualityChanged = r.quality != lastSentQuality;
+  bool fillChanged = r.quality == Q_OK &&
+    (isnan(lastSentFill) || fabsf(r.fill - lastSentFill) >= CHANGE_PCT || levelOf(r.fill) != levelOf(lastSentFill));
+  if (due || qualityChanged || fillChanged) {
+    enqueue(r);
+    everSent = true;
+    lastSentAt = millis();
+    lastSentQuality = r.quality;
+    if (r.quality == Q_OK) lastSentFill = r.fill;
+  }
+  Serial.printf("d=%s cm fill=%s q=%d queue=%u wifi=%d mqtt=%d\n", fmt(r.distance).c_str(), fmt(r.fill).c_str(),
+                r.quality, (unsigned)qCount, WiFi.status() == WL_CONNECTED, (int)mqttUp);
+  updateLeds();
+}
+
+// ---------- Bản tin từ server ----------
+void handleInbox() {
+  InMsg m;
+  while (xQueueReceive(inbox, &m, 0) == pdTRUE) {
+    JsonDocument doc;
+    if (deserializeJson(doc, m.data)) continue;
+    String topic(m.topic);
+    if (topic.endsWith("/config")) {
+      float empty = doc["empty_cm"] | cfg.emptyCm, full = doc["full_cm"] | cfg.fullCm;
+      int warn = doc["warn_pct"] | cfg.warnPct, fullPct = doc["full_pct"] | cfg.fullPct;
+      int period = doc["period_s"] | cfg.periodS;
+      if (empty <= full + 2 || warn >= fullPct || period < 10) continue;  // cấu hình vô lý thì bỏ qua
+      cfg.emptyCm = empty; cfg.fullCm = full; cfg.warnPct = warn; cfg.fullPct = fullPct; cfg.periodS = period;
+      prefs.putFloat("empty", empty); prefs.putFloat("full", full);
+      prefs.putInt("warn", warn); prefs.putInt("fullp", fullPct); prefs.putInt("period", period);
+      Serial.printf("Cau hinh moi: rong=%.1f day=%.1f nguong=%d/%d chu ky=%d s\n", empty, full, warn, fullPct, period);
+      updateLeds();
+    } else if (topic.endsWith("/cmd")) {
+      String cmd = doc["cmd"] | "";
+      if (cmd == "ping") {
+        publishReply("{\"cmd\":\"ping\",\"boot_id\":" + String(bootId) + ",\"uptime_s\":" + String(millis() / 1000) +
+                     ",\"rssi\":" + String(WiFi.RSSI()) + ",\"fill_pct\":" + fmt(lastOkFill) +
+                     ",\"queue\":" + String(qCount) + ",\"lid_open\":" + (lidClosed() ? "false" : "true") + "}");
+      } else if (cmd == "calibrate") {
+        String target = doc["target"] | "";
+        if (target != "empty" && target != "full") continue;
+        float d = lidClosed() ? measureMedian() : NAN;
+        publishReply("{\"cmd\":\"calibrate\",\"target\":\"" + target + "\",\"distance_cm\":" + fmt(d) + "}");
+      }
+    }
+  }
+}
+
+// ---------- Nút "đã thu" ----------
+bool buttonStable = HIGH, buttonLastRead = HIGH;
+uint32_t buttonChangedAt = 0;
+
+void pollButton() {
+  bool now = digitalRead(PIN_BUTTON);
+  if (now != buttonLastRead) {
+    buttonLastRead = now;
+    buttonChangedAt = millis();
+  }
+  if (millis() - buttonChangedAt >= DEBOUNCE_MS && now != buttonStable) {
+    buttonStable = now;
+    if (buttonStable == LOW) {
+      enqueue(Record{COLLECTION, Q_OK, 0, 0, NAN, NAN});
+      Serial.println("Nut da thu gom duoc nhan");
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIN_TRIG, OUTPUT);
+  pinMode(PIN_ECHO, INPUT);
+  pinMode(PIN_LID, INPUT_PULLUP);
+  pinMode(PIN_BUTTON, INPUT_PULLUP);
+  pinMode(PIN_LED_GREEN, OUTPUT);
+  pinMode(PIN_LED_YELLOW, OUTPUT);
+  pinMode(PIN_LED_RED, OUTPUT);
+  delay(50);
+  loadSettings();
+
+  // Chưa cài đặt, hoặc giữ nút "đã thu" khi cắm điện -> mở trang cài đặt
+  if (cfg.ssid.isEmpty() || cfg.code.isEmpty() || digitalRead(PIN_BUTTON) == LOW) runPortal();
+
+  Serial.printf("Thung %s, boot_id %u, ket noi Wi-Fi %s\n", cfg.code.c_str(), bootId, cfg.ssid.c_str());
+  inbox = xQueueCreate(4, sizeof(InMsg));
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());  // không chờ: mất Wi-Fi vẫn đo
+  startMqtt();
+}
+
+void loop() {
+  if (!lidClosed()) lidOpenedSinceSample = true;
+  pollButton();
+  handleInbox();
+  if (lastSampleAt == 0 || millis() - lastSampleAt >= SAMPLE_INTERVAL_MS) {
+    lastSampleAt = millis();
+    takeSample();
+  }
+  pumpQueue();
+  delay(5);
+}
