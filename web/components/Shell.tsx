@@ -2,29 +2,34 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { type ReactNode, useEffect, useState } from 'react';
-import { getUser, logout, type State, STATE_LABEL, type User } from '@/lib/api';
+import { getUser, isHust, isManager, logout, type Role, type State, STATE_LABEL, type User } from '@/lib/api';
 
 // Khung trang: thanh điều hướng + chặn trang khi chưa đăng nhập
-export function Shell({ children, adminOnly = false }: { children: ReactNode; adminOnly?: boolean }) {
+// roles: vai trò được mở trang; bỏ trống là mọi vai trò
+export function Shell({ children, roles }: { children: ReactNode; roles?: Role[] }) {
   const [user, setUser] = useState<User | null>(null);
   const router = useRouter();
   const path = usePathname();
   useEffect(() => {
     const u = getUser();
-    if (!u || !localStorage.getItem('token')) router.replace('/login');
-    else if (adminOnly && u.role !== 'ADMIN') router.replace('/collector');
+    if (!u || !sessionStorage.getItem('token')) router.replace('/login');
+    else if (roles && !roles.includes(u.role)) router.replace(isManager(u.role) ? '/' : '/collector');
     else setUser(u);
-  }, [router, adminOnly]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [router]);
   if (!user) return null;
+  const hust = isHust(user.role);
   const links = [
-    ...(user.role === 'ADMIN' ? [{ href: '/', label: 'Tổng quan' }] : []),
+    ...(isManager(user.role) ? [{ href: '/', label: 'Tổng quan' }] : []),
     { href: '/collector', label: 'Thu gom' },
-    ...(user.role === 'ADMIN' ? [{ href: '/admin', label: 'Quản trị' }] : []),
+    ...(user.role === 'HUST_STAFF' ? [{ href: '/history', label: 'Lịch sử' }] : []),
+    ...(isManager(user.role) ? [{ href: '/admin', label: 'Quản trị' }] : []),
+    ...(!hust ? [{ href: '/login', label: 'Phiên bản HUST only' }] : []), // chỉ dẫn sang trang đăng nhập
   ];
   return (
     <>
-      <header className="topbar">
-        <strong>♻ Smart Waste</strong>
+      <header className={hust ? 'topbar hust' : 'topbar'}>
+        <strong>♻ Smart Waste{hust && ' · HUST'}</strong>
         <nav>
           {links.map((l) => <Link key={l.href} href={l.href} className={path === l.href ? 'active' : ''}>{l.label}</Link>)}
         </nav>

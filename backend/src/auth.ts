@@ -2,8 +2,12 @@ import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 
-export type Role = 'ADMIN' | 'COLLECTOR';
+export type Role = 'ADMIN' | 'COLLECTOR' | 'HUST_STAFF' | 'STUDENT';
 export type AuthUser = { id: number; name: string; role: Role };
+export type Site = 'PUBLIC' | 'HUST';
+// Vai trò quyết định phiên bản: mọi truy vấn thùng của người dùng phải lọc theo site này
+export const siteOf = (role: Role): Site => (role === 'HUST_STAFF' || role === 'STUDENT' ? 'HUST' : 'PUBLIC');
+export const MANAGERS: Role[] = ['ADMIN', 'HUST_STAFF'];
 
 const secret = () => process.env.JWT_SECRET!;
 

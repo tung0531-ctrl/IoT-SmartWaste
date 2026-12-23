@@ -4,7 +4,8 @@
   "scripts": {
     "dev": "next dev -H 0.0.0.0 -p 3000",
     "build": "next build",
-    "start": "next start -H 0.0.0.0 -p 3000"
+    "start": "next start -H 0.0.0.0 -p 3000",
+    "https": "node https.mjs"
   },
   "dependencies": {
     "leaflet": "^1.9.4",

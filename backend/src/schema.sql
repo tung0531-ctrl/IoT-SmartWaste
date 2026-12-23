@@ -99,3 +99,41 @@ ALTER TABLE alerts DROP CONSTRAINT IF EXISTS alerts_type_check;
 ALTER TABLE alerts ADD CONSTRAINT alerts_type_check CHECK (type IN ('WARN', 'FULL', 'OFFLINE', 'SENSOR_FAULT', 'DROP'));
 -- Số liệu gây ra cảnh báo (vd. mức đầy trước/sau khi giảm bất thường, các số đo không hợp lệ)
 ALTER TABLE alerts ADD COLUMN IF NOT EXISTS detail text;
+
+-- ===== Phiên bản HUST (PHIEN-BAN-HUST.md) =====
+-- site: thùng thuộc phiên bản nào; dump_*: vị trí cần đổ; camera_url: ảnh JPEG tức thời của điện thoại gắn ở thùng
+ALTER TABLE bins ADD COLUMN IF NOT EXISTS site text NOT NULL DEFAULT 'PUBLIC' CHECK (site IN ('PUBLIC', 'HUST'));
+ALTER TABLE bins ADD COLUMN IF NOT EXISTS dump_name text;
+ALTER TABLE bins ADD COLUMN IF NOT EXISTS dump_lat double precision;
+ALTER TABLE bins ADD COLUMN IF NOT EXISTS dump_lng double precision;
+ALTER TABLE bins ADD COLUMN IF NOT EXISTS camera_url text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS sim_no int; -- khác NULL = người mô phỏng (people.ts), là số thứ tự ảnh nhân vật
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('ADMIN', 'COLLECTOR', 'HUST_STAFF', 'STUDENT'));
+
+CREATE TABLE IF NOT EXISTS jobs (
+  id serial PRIMARY KEY,
+  bin_id int NOT NULL REFERENCES bins(id),
+  user_id int NOT NULL REFERENCES users(id),
+  description text NOT NULL,
+  dump_lat double precision NOT NULL,         -- chép lại lúc nhận: sửa thùng sau này không làm sai lịch sử
+  dump_lng double precision NOT NULL,
+  fill_before real,
+  status text NOT NULL DEFAULT 'CLAIMED' CHECK (status IN ('CLAIMED', 'CHECKED_IN', 'DONE', 'EXPIRED', 'NO_CHECKOUT')),
+  claimed_at timestamptz NOT NULL DEFAULT now(),
+  checkin_deadline timestamptz NOT NULL,
+  collected_at timestamptz,                   -- mức đầy đã về xanh
+  checkin_at timestamptz,
+  checkin_photo bytea,
+  walk_s int NOT NULL,                        -- thời gian đi bộ ước tính tới điểm đổ
+  checkout_deadline timestamptz,
+  checkout_at timestamptz,
+  checkout_lat double precision,
+  checkout_lng double precision,
+  checkout_photo bytea,
+  ended_at timestamptz,
+  warning text                                -- có nội dung = 1 tick cảnh báo
+);
+-- Một thùng chỉ một người nhận, một người chỉ một việc đang làm
+CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_per_bin ON jobs (bin_id) WHERE status IN ('CLAIMED', 'CHECKED_IN');
+CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_per_user ON jobs (user_id) WHERE status IN ('CLAIMED', 'CHECKED_IN');

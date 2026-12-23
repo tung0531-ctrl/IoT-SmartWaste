@@ -10,6 +10,8 @@ Mọi lệnh chạy trong **PowerShell**, đứng ở thư mục `smart-waste` (
 | Mosquitto (MQTT broker) | 1883 | `mqtt://<IP-laptop>:1883` | `broker\start.ps1`, giữ cửa sổ mở |
 | Backend (Node.js API + WebSocket) | 4000 | `http://localhost:4000/api`, `ws://localhost:4000/ws` | `npm start` trong `backend`, giữ cửa sổ mở |
 | Web (Next.js) | 3000 | `http://localhost:3000` (laptop), `http://<IP-laptop>:3000` (điện thoại) | `npm start` trong `web`, giữ cửa sổ mở |
+| HTTPS cho điện thoại (bản HUST) | 3443 | `https://<IP-laptop>:3443` | `npm run https` trong `web`, giữ cửa sổ mở (web phải đang chạy) |
+| Camera thùng (điện thoại, app IP Webcam) | 8080 | `http://<IP-điện-thoại>:8080/shot.jpg` | Bấm *Start server* trong app |
 | ESP32 BIN-01 | – | Serial `COM5`, 115200 baud | Cắm nguồn là chạy |
 | Trang cài Wi-Fi của ESP32 | 80 | Wi-Fi `SmartWaste-xxxx` → `http://192.168.4.1` | Lần đầu, hoặc giữ nút "đã thu" khi cắm điện |
 | Thùng mô phỏng (tuỳ chọn) | – | – | `py simulator.py` trong `simulator` |
@@ -125,6 +127,13 @@ Tắt: `Ctrl+C`. Đăng nhập bằng `ADMIN_EMAIL` / `ADMIN_PASSWORD` trong `ba
 | Chi tiết thùng | `http://localhost:3000/bins/<id>` |
 | Thu gom (nhân viên) | `http://localhost:3000/collector` |
 | Quản trị | `http://localhost:3000/admin` |
+| Lịch sử nhận việc (Nhân viên HUST) | `http://localhost:3000/history` |
+
+Bật cổng HTTPS để điện thoại sinh viên gửi được vị trí:
+
+```powershell
+cd web; npm run https
+```
 
 ## 6. ESP32
 
@@ -158,7 +167,7 @@ Xoá cấu hình Wi-Fi / MQTT để mở lại trang cài đặt (cũng có th�
 
 ## 7. Thùng mô phỏng
 
-Backend tự chạy dữ liệu cho mọi thùng nguồn "Mô phỏng" (thêm trên trang Quản trị). Tốc độ: `SIM_SPEED=30` trong `backend\.env`; tắt: `SIMULATOR=off`, rồi khởi động lại backend.
+Backend tự chạy dữ liệu (và cả người đi thu: nhân viên, sinh viên) cho mọi thùng nguồn "Mô phỏng" (thêm trên trang Quản trị). Tốc độ: `SIM_SPEED=30` trong `backend\.env`; tắt: `SIMULATOR=off`, rồi khởi động lại backend.
 
 Script Python (tuỳ chọn, để thử tài khoản MQTT riêng, mất kết nối, lỗi cảm biến):
 

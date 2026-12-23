@@ -27,6 +27,7 @@ Mở [hardware/wiring.svg](hardware/wiring.svg) và lắp theo sơ đồ.
 | Reed switch (nắp) | GPIO27 + GND | Đóng khi nắp đóng; nam châm gắn trên nắp |
 | Nút "đã thu" | GPIO26 + GND | Giữ nút khi cắm điện để mở lại trang cài đặt Wi-Fi |
 | LED xanh / vàng / đỏ | GPIO25 / 33 / 32 | Mỗi LED qua điện trở 220 Ω (khoảng 5–6 mA), chân ngắn về GND |
+| Còi chủ động (bản HUST) | GPIO19 | GPIO19 → 100 Ω → cực dương còi, cực âm về GND |
 | Đo pin 18650 (tuỳ chọn) | GPIO34 | Chia áp 2,2 kΩ / 2,2 kΩ; bật `HAS_BATTERY_DIVIDER` trong code |
 
 Các chân đã né: GPIO0, 2, 5, 12, 15 (ảnh hưởng khởi động), GPIO6–11 (nối flash), GPIO1, 3 (Serial), GPIO34–39 chỉ đọc vào.
@@ -62,7 +63,7 @@ ipconfig
 Mở tường lửa cho MQTT (1883), backend (4000) và web (3000). Chạy PowerShell **với quyền Administrator**:
 
 ```powershell
-New-NetFirewallRule -DisplayName "Smart Waste" -Direction Inbound -Protocol TCP -LocalPort 1883,3000,4000 -Action Allow -Profile Private
+New-NetFirewallRule -DisplayName "Smart Waste" -Direction Inbound -Protocol TCP -LocalPort 1883,3000,3443,4000 -Action Allow -Profile Private
 ```
 
 Mạng Wi-Fi trên laptop cần ở chế độ **Private**. Laptop, ESP32 và điện thoại phải cùng một mạng **2.4 GHz**.
@@ -132,12 +133,28 @@ Mở `http://localhost:3000` trên laptop, hoặc `http://<IP-laptop>:3000` trê
 Vào **Quản trị**, form "Thêm thùng" có 3 nhóm: thông tin thùng, hiệu chuẩn và ngưỡng, thông số đo và gửi.
 1. Thêm thùng `BIN-01`, nguồn **Thùng thật**, nhập vị trí (vĩ độ, kinh độ). Ô **Khu vực**: chọn khu vực có sẵn hoặc gõ tên mới (tự tạo).
 2. Thêm các thùng nguồn **Mô phỏng** (mã bất kỳ, ví dụ `BIN-02`), có vị trí để hiện trên bản đồ. Backend tự sinh dữ liệu cho chúng.
-3. Tạo tài khoản **Nhân viên thu gom** cho người dùng điện thoại.
+3. Tạo tài khoản **Nhân viên vệ sinh môi trường** cho người dùng điện thoại.
 
 Mã thùng thật phải trùng tên tài khoản MQTT, nếu không broker sẽ chặn. Mã thùng không được trùng với bất kỳ thùng nào, kể cả thùng đã xoá.
 Mỗi dòng trong danh sách thùng có **Ẩn / Hiện lại** và **Xoá** (xoá mềm, giữ lịch sử); thùng đã xoá nằm ở mục "Thùng đã xoá", bấm **Khôi phục** để dùng lại.
 
 Các trang: **Tổng quan** (quản trị) có danh sách thu gom sắp được theo từng cột, lần thu gần nhất, thống kê theo khu vực và mục **Bất thường** (kèm nguyên nhân và số liệu đo); **Thu gom** (nhân viên và quản trị) có bản đồ và danh sách lọc theo khu vực, sắp theo mức đầy, phân trang, nút **Tìm đường tối ưu** qua các thùng đang hiện; bấm tên thùng để xem chi tiết và xác nhận đã thu.
+
+### 3.4b Phiên bản HUST only
+
+Đặc tả: [PHIEN-BAN-HUST.md](PHIEN-BAN-HUST.md).
+1. Quản trị viên tạo một tài khoản **Nhân viên HUST**. Đăng nhập tài khoản đó để tạo **Sinh viên HUST** và thêm thùng.
+2. Mỗi thùng HUST cần: tọa độ, vị trí cần đổ (tên + tọa độ), và địa chỉ ảnh camera nếu có.
+3. **Camera:** trên điện thoại cũ cài app *IP Webcam*, vào cùng Wi-Fi, bấm *Start server*, đặt cố định trước thùng và tắt chế độ tự ngủ. Nhập `http://<IP-điện-thoại>:8080/shot.jpg` vào ô "Địa chỉ ảnh camera". Mở thử địa chỉ đó trên laptop phải thấy một tấm ảnh. Nên đặt IP tĩnh cho điện thoại. Ai cùng Wi-Fi cũng xem được camera này, nên chỉ bật khi dùng.
+4. **Điện thoại sinh viên** cần HTTPS để gửi vị trí. Chạy thêm một cửa sổ:
+
+```powershell
+cd smart-waste\web; npm run https
+```
+
+   rồi mở `https://<IP-laptop>:3443`. Trình duyệt cảnh báo chứng chỉ tự ký, chọn **Nâng cao → Tiếp tục**.
+
+Ở thùng mô phỏng, sinh viên có nút "Giả lập đổ rác" và "Giả lập bấm nút" để thử không cần phần cứng. Thùng thật không có hai nút này: phải lấy rác ra để cảm biến đo về xanh rồi bấm nút trên thùng.
 
 ### 3.5 Nạp firmware ESP32
 
@@ -162,7 +179,9 @@ Backend lưu hai mốc và đẩy cấu hình xuống ESP32 (bản tin retained)
 
 ### 3.7 Thùng mô phỏng
 
-Backend tự sinh dữ liệu cho **mọi thùng có nguồn "Mô phỏng"** đang dùng: chỉ cần thêm thùng trên trang Quản trị (chọn Nguồn = Mô phỏng), không cần tài khoản MQTT hay chạy script. Dữ liệu gồm mức đầy, khoảng cách, mở nắp bỏ rác, mẫu lỗi, sóng, pin, tự thu gom khi đầy. Trong `backend\.env`: `SIM_SPEED=30` (rác đầy nhanh gấp 30 lần), `SIMULATOR=off` để tắt.
+Backend tự sinh dữ liệu cho **mọi thùng có nguồn "Mô phỏng"** đang dùng: chỉ cần thêm thùng trên trang Quản trị (chọn Nguồn = Mô phỏng), không cần tài khoản MQTT hay chạy script. Dữ liệu gồm mức đầy, khoảng cách, mở nắp bỏ rác, mẫu lỗi, sóng, pin. Trong `backend\.env`: `SIM_SPEED=30` (rác đầy nhanh gấp 30 lần), `SIMULATOR=off` để tắt.
+
+Rác ở thùng mô phỏng chỉ được thu khi có người tới: 5 nhân viên vệ sinh môi trường đi thu theo tuyến (bản Thường) và 6 sinh viên nhận việc, check-in, check-out (bản HUST), kể cả các trường hợp sai và bỏ dở. Họ hiện là "(mô phỏng)" trên web và không đăng nhập được. Ảnh của sinh viên là nhân vật vẽ [Open Peeps](https://www.openpeeps.com/) của Pablo Stanley, giấy phép CC0 1.0.
 
 Script Python bên dưới chỉ cần khi muốn thử tài khoản MQTT riêng từng thùng, mất kết nối hoặc lỗi cảm biến; **không chạy cùng mã thùng với bộ mô phỏng trong backend** (đặt `SIMULATOR=off` hoặc dùng mã khác):
 
@@ -230,6 +249,7 @@ Web: REST (đăng nhập JWT) + WebSocket để tự cập nhật
 - **Tìm đường tối ưu** (trang Thu gom) cần Internet và gửi tọa độ thùng tới máy chủ OSRM công khai (chỉ dùng cho thử nghiệm, ít lượt gọi); dùng lâu dài thì tự cài OSRM và đặt `OSRM_URL` trong `backend\.env`. Chưa tính kẹt xe, giờ cấm tải. Tối ưu tổng quãng đường; giữa hai điểm vẫn là đường OSRM coi là nhanh nhất.
 - Nền bản đồ OpenStreetMap cần Internet; không có mạng thì các điểm vẫn hiện trên nền trống.
 - Hàng đợi trên ESP32 nằm trong RAM: mất Wi-Fi thì giữ được (khoảng 200 bản ghi ≈ 3 giờ), mất điện thì mất phần chưa gửi.
+- **Bản HUST** không tự nhận diện khuôn mặt hay túi rác, Nhân viên HUST xem ảnh ở trang Lịch sử. Tọa độ GPS do điện thoại sinh viên gửi nên có thể bị giả.
 
 ## 7. Xử lý sự cố
 

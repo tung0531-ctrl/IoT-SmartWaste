@@ -2,6 +2,7 @@
 import type pg from 'pg';
 import { q, tx } from './db.ts';
 import { broadcast } from './ws.ts';
+import type { Site } from './auth.ts';
 import {
   type BinState, binState, COLLECTION_MERGE_MS, etaToFull, fillRatePerHour, offlineAfterMs, priorityOrder, routeOrder,
 } from './analytics.ts';
@@ -12,6 +13,7 @@ export type Bin = {
   sample_s: number; change_pct: number; jump_pct: number; confirm_pct: number; tolerance_cm: number; drop_pct: number;
   source: 'REAL' | 'SIMULATED'; status: 'ACTIVE' | 'HIDDEN' | 'DELETED'; created_at: Date;
   deleted_at: Date | null;
+  site: Site; dump_name: string | null; dump_lat: number | null; dump_lng: number | null; camera_url: string | null;
 };
 type AlertType = 'WARN' | 'FULL' | 'OFFLINE' | 'SENSOR_FAULT' | 'DROP';
 
@@ -96,16 +98,20 @@ async function latestOkFill(binId: number) {
 // Một lần thu gom có thể được báo bởi cả nút, ứng dụng và mức đầy giảm: gộp các ghi nhận cách nhau < 10 phút.
 export async function recordCollection(bin: Bin, method: 'AUTO_DETECT' | 'BUTTON' | 'MANUAL', at: Date,
   fillBefore: number | null, fillAfter: number | null, userId: number | null = null) {
+  const mergeMs = bin.site === 'HUST' ? 0 : COLLECTION_MERGE_MS; // thùng HUST chỉ ghi nhận bằng cảm biến nên không có gì để gộp
   const result = await tx(async (c: pg.PoolClient) => {
     await c.query('SELECT pg_advisory_xact_lock($1)', [bin.id]);
     const near = (await c.query(
       `SELECT * FROM collection_events WHERE bin_id = $1
        AND collected_at BETWEEN $2::timestamptz - make_interval(secs => $3::float8 / 1000)
                             AND $2::timestamptz + make_interval(secs => $3::float8 / 1000)
-       ORDER BY collected_at LIMIT 1`, [bin.id, at, COLLECTION_MERGE_MS])).rows[0];
+       ORDER BY collected_at LIMIT 1`, [bin.id, at, mergeMs])).rows[0];
     if (near) {
       if (near.fill_after === null && fillAfter !== null) {
         await c.query('UPDATE collection_events SET fill_after = $2 WHERE id = $1', [near.id, fillAfter]);
+      }
+      if (near.user_id === null && userId !== null) { // nút và cảm biến không biết ai thu; xác nhận trên web thì biết
+        await c.query('UPDATE collection_events SET user_id = $2 WHERE id = $1', [near.id, userId]);
       }
       return { event: near, created: false };
     }
@@ -117,7 +123,8 @@ export async function recordCollection(bin: Bin, method: 'AUTO_DETECT' | 'BUTTON
        VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`, [bin.id, userId, at, before, fillAfter, method])).rows[0];
     return { event, created: true };
   });
-  if (result.created) {
+  if (!result.created) broadcast({ type: 'changed', bin_id: bin.id });
+  else {
     console.log(`[thu gom] ${bin.code}: ${method}`);
     await resolveAlerts(bin.id, ['WARN', 'FULL', 'DROP']); // đã có người thu: giảm bất thường trước đó coi như đã xử lý
     broadcast({ type: 'changed', bin_id: bin.id });
@@ -131,14 +138,16 @@ export type BinSummary = Bin & {
   last_seen: Date | null; lid_open: boolean | null; last_quality: string | null; last_collected_at: Date | null;
   last_collected_pct: number | null;
   connection: string; state: BinState; rate_pct_h: number | null; eta: number | null; open_alerts: AlertType[];
+  job_taken: boolean;
 };
 
-export async function binSummaries(opts: { includeHidden?: boolean; id?: number } = {}): Promise<BinSummary[]> {
+export async function binSummaries(opts: { includeHidden?: boolean; id?: number; site?: Site } = {}): Promise<BinSummary[]> {
   const rows = await q(
     `SELECT b.*, a.name AS area_name, lo.fill_pct, lo.measured_at AS fill_at,
             ls.received_at AS last_seen, ls.lid_open, ls.quality AS last_quality, lc.collected_at AS last_collected_at,
             lc.fill_before - lc.fill_after AS last_collected_pct,
-            COALESCE((SELECT array_agg(type) FROM alerts WHERE bin_id = b.id AND resolved_at IS NULL), '{}') AS open_alerts
+            COALESCE((SELECT array_agg(type) FROM alerts WHERE bin_id = b.id AND resolved_at IS NULL), '{}') AS open_alerts,
+            EXISTS (SELECT 1 FROM jobs WHERE bin_id = b.id AND status IN ('CLAIMED', 'CHECKED_IN')) AS job_taken
      FROM bins b
      LEFT JOIN areas a ON a.id = b.area_id
      LEFT JOIN LATERAL (SELECT fill_pct, measured_at FROM telemetry
@@ -152,7 +161,8 @@ export async function binSummaries(opts: { includeHidden?: boolean; id?: number 
          ORDER BY measured_at LIMIT 1)) AS fill_after
        FROM collection_events c WHERE c.bin_id = b.id ORDER BY c.collected_at DESC LIMIT 1) lc ON true
      WHERE ($1 OR b.status = 'ACTIVE') AND b.status <> 'DELETED' AND ($2::int IS NULL OR b.id = $2)
-     ORDER BY b.code`, [opts.includeHidden ?? false, opts.id ?? null]);
+       AND ($3::text IS NULL OR b.site = $3)
+     ORDER BY b.code`, [opts.includeHidden ?? false, opts.id ?? null, opts.site ?? null]);
 
   const now = Date.now();
   return Promise.all(rows.map(async (r: any) => {
@@ -176,8 +186,8 @@ export async function binSummaries(opts: { includeHidden?: boolean; id?: number 
   }));
 }
 
-export async function priority(start: { lat: number; lng: number } | null) {
-  const items = priorityOrder(await binSummaries());
+export async function priority(start: { lat: number; lng: number } | null, site: Site) {
+  const items = priorityOrder(await binSummaries({ site }));
   const route = routeOrder(start, items.filter((b) => b.state === 'FULL' || b.state === 'WARN'));
   return { items, route };
 }

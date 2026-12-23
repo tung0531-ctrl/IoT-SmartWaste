@@ -1,13 +1,14 @@
 // Bộ mô phỏng chạy sẵn trong backend: mỗi thùng nguồn SIMULATED đang dùng tự sinh dữ liệu như ESP32
-// (mức đầy, khoảng cách, nắp mở khi đổ rác, RSSI, pin, mẫu lỗi, thu gom khi đầy hoặc sắp đầy, nút "đã thu", đôi khi giảm bất thường)
+// (mức đầy, khoảng cách, nắp mở khi đổ rác, RSSI, pin, mẫu lỗi, đôi khi giảm bất thường). Rác chỉ được thu khi có người tới: people.ts
 // và gửi qua MQTT bằng tài khoản backend, nên đi đúng đường xử lý, cảnh báo và thống kê của thùng thật.
 // Tham số đo (sample_s, period_s, change_pct, ngưỡng, mốc) lấy từ cấu hình thùng trên trang Quản trị.
 // Tắt bằng SIMULATOR=off trong .env; SIM_SPEED = rác đầy nhanh gấp bao nhiêu lần thực tế (mặc định 30).
+import { readFile } from 'node:fs/promises';
 import { q } from './db.ts';
 import { mqttReady, publishAs } from './mqtt.ts';
 import type { Bin } from './state.ts';
 
-type SimConfig = Pick<Bin, 'height_cm' | 'full_dist_cm' | 'warn_pct' | 'full_pct' | 'period_s' | 'change_pct'>;
+type SimConfig = Pick<Bin, 'height_cm' | 'full_dist_cm' | 'warn_pct' | 'full_pct' | 'period_s' | 'change_pct' | 'site'>;
 export type Sim = {
   fill: number; rate: number; rssi: number; battery: number; seq: number;
   lastSampleAt: number; lastSentAt: number; lastSentFill: number | null; lastSentKind: string | null; lidUntil: number;
@@ -36,22 +37,19 @@ export function empty(sim: Sim, now: number, sampleMs: number, rand = Math.rando
   sim.lidUntil = now + sampleMs;
 }
 
-// Một lần đo. Trả về bản tin cần gửi (theo đúng quy tắc gửi của firmware) và có bấm nút "đã thu" hay không.
-export function step(sim: Sim, cfg: SimConfig, now: number, speed: number, sampleMs: number, rand = Math.random) {
+// Một lần đo. Trả về bản tin cần gửi theo đúng quy tắc gửi của firmware, null = chưa cần gửi.
+export function step(sim: Sim, cfg: SimConfig, now: number, speed: number, sampleMs: number, rand = Math.random): Telemetry | null {
   const hours = (now - sim.lastSampleAt) / 3_600_000;
   sim.lastSampleAt = now;
   sim.fill = Math.min(100, sim.fill + sim.rate * hourFactor(new Date(now).getHours()) * speed * hours);
   sim.rssi = clamp(sim.rssi + Math.round((rand() - 0.5) * 6), -85, -45);
   sim.battery = Math.max(3.4, sim.battery - 0.01 * hours);
 
-  let button = false;
   if (now >= sim.lidUntil) {
     const r = rand();
-    // Thu gom: đầy thì sớm muộn có người tới thu; sắp đầy thì thỉnh thoảng được thu theo tuyến
-    if ((sim.fill >= cfg.full_pct && r < 0.03) || (sim.fill >= cfg.warn_pct && r < 0.004)) {
-      empty(sim, now, sampleMs, rand);                      // giảm hết → server tính một lần thu
-      button = rand() < 0.5;                                // một nửa số lần nhân viên bấm nút trên thùng
-    } else if (sim.fill >= 25 && r > 0.997) {               // hiếm: rác bị lấy bớt một phần → server cảnh báo giảm bất thường
+    // Hiếm: người lạ lấy bớt rác (nhặt ve chai) → server cảnh báo giảm bất thường.
+    // Thùng HUST không tự giảm: chỉ vơi khi có người nhận việc tới đổ, và đổ là về xanh.
+    if (cfg.site === 'PUBLIC' && sim.fill >= 25 && r > 0.997) {
       sim.fill -= 8 + rand() * 15;
     } else if (rand() < 0.02) {                             // có người mở nắp bỏ rác
       sim.lidUntil = now + sampleMs;
@@ -79,19 +77,38 @@ export function step(sim: Sim, cfg: SimConfig, now: number, speed: number, sampl
   const due = now - sim.lastSentAt >= cfg.period_s * 1000;
   const changed = t.fill_pct !== null && (sim.lastSentFill === null || Math.abs(t.fill_pct - sim.lastSentFill) >= cfg.change_pct
     || level(t.fill_pct) !== level(sim.lastSentFill));
-  if (!(due || changed || kind !== sim.lastSentKind)) return { telemetry: null, button };
+  if (!(due || changed || kind !== sim.lastSentKind)) return null;
   sim.lastSentAt = now;
   sim.lastSentKind = kind;
   if (t.fill_pct !== null) sim.lastSentFill = t.fill_pct;
-  return { telemetry: t, button };
+  return t;
 }
 
 const sims = new Map<number, Sim>();
 
-// Nút "Đã thu" trên web với thùng mô phỏng
+// Có người mở nắp đổ hết rác ở thùng mô phỏng. false = thùng chưa chạy mô phỏng
 export function simCollected(bin: Bin) {
   const sim = sims.get(bin.id);
   if (sim) empty(sim, Date.now(), bin.sample_s * 1000);
+  return !!sim;
+}
+
+// Đổ dở: mở nắp nhưng chỉ lấy đi một phần
+export function simPartial(bin: Bin) {
+  const sim = sims.get(bin.id);
+  if (!sim) return;
+  sim.fill = Math.max(0, sim.fill - 10 - Math.random() * 15);
+  sim.lidUntil = Date.now() + bin.sample_s * 1000;
+}
+
+// Ảnh của người mô phỏng: nhân vật vẽ Open Peeps (CC0), mỗi người một mặt, 3 kiểu cho mỗi loại ảnh
+export const simPhoto = (person: number, kind: 'checkin' | 'checkout', variant: number) =>
+  readFile(new URL(`../sim-photos/${person}-${kind}-${variant}.jpg`, import.meta.url));
+
+// Giả lập người bấm nút trên thùng mô phỏng (thử luồng check-in không cần phần cứng)
+export function simButton(bin: Bin) {
+  const sim = sims.get(bin.id);
+  if (sim) publishAs(bin.code, 'event', JSON.stringify({ boot_id: BOOT_ID, seq: ++sim.seq, age_ms: 0, type: 'COLLECTION' }));
 }
 
 export function startSimulator() {
@@ -117,8 +134,7 @@ export function startSimulator() {
           publishAs(bin.code, 'status', 'online', true);
         }
         if (sim.lastSentAt && now - sim.lastSampleAt < sampleMs) continue;
-        const { telemetry, button } = step(sim, bin, now, speed, sampleMs);
-        if (button) publishAs(bin.code, 'event', JSON.stringify({ boot_id: BOOT_ID, seq: ++sim.seq, age_ms: 0, type: 'COLLECTION' }));
+        const telemetry = step(sim, bin, now, speed, sampleMs);
         if (telemetry) {
           publishAs(bin.code, 'telemetry', JSON.stringify({ boot_id: BOOT_ID, seq: ++sim.seq, age_ms: 0, ...telemetry, source: 'SIMULATED' }));
         }

@@ -8,9 +8,10 @@ const escape = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)}
 
 // Bản đồ OpenStreetMap (cần Internet để tải nền bản đồ; không có mạng thì các điểm vẫn hiện trên nền trống)
 // fitKey: đổi giá trị (vd. khu vực đang lọc) thì bản đồ tự căn lại theo các thùng đang hiện
+// dump: vị trí cần đổ của việc đang nhận (bản HUST)
 // route: tô tuyến lên đường và đánh số thùng theo thứ tự đi; onPick: có thì bấm bản đồ sẽ trả về tọa độ
-export function BinMap({ bins, height = 360, fitKey = '', route = null, start = null, end = null, onPick }: {
-  bins: Bin[]; height?: number; fitKey?: string; route?: RoutePlan | null; start?: Place | null; end?: Place | null;
+export function BinMap({ bins, height = 360, fitKey = '', route = null, start = null, end = null, dump = null, onPick }: {
+  bins: Bin[]; height?: number; fitKey?: string; route?: RoutePlan | null; start?: Place | null; end?: Place | null; dump?: Place | null;
   onPick?: (p: { lat: number; lng: number }) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -41,7 +42,7 @@ export function BinMap({ bins, height = 360, fitKey = '', route = null, start = 
   useEffect(() => {
     if (map.current) import('leaflet').then(draw);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bins, route]);
+  }, [bins, route, dump]);
 
   useEffect(() => {
     import('leaflet').then((L) => {
@@ -77,6 +78,11 @@ export function BinMap({ bins, height = 360, fitKey = '', route = null, start = 
         // có tuyến thì chỉ hiện khi rê chuột, để không che đường
         .bindTooltip(route ? `${escape(b.name)} · ${fmtPct(b.fill_pct)}` : fmtPct(b.fill_pct), { permanent: !route, direction: 'top', offset: [0, -10] })
         .addTo(layer.current);
+    }
+    if (dump) {
+      points.push([dump.lat, dump.lng]);
+      L.marker([dump.lat, dump.lng], { icon: L.divIcon({ className: 'pin', html: `<span>Điểm đổ: ${escape(dump.label)}</span>`, iconSize: [0, 0] }), interactive: false }).addTo(layer.current);
+      L.circleMarker([dump.lat, dump.lng], { radius: 9, color: '#fff', weight: 2, fillColor: '#1c64c4', fillOpacity: 1, interactive: false }).addTo(layer.current);
     }
     if (points.length && fitted.current !== fitKey) {
       map.current.fitBounds(points, { padding: [40, 40], maxZoom: 18 });

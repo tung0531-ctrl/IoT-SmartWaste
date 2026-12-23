@@ -7,7 +7,7 @@ import { ALERT_LABEL, api, type Bin, fmtAgo, fmtEta, fmtTime, METHOD_LABEL, useL
 
 type History = {
   points: { measured_at: string; fill_pct: number | null; quality: string; lid_open: boolean }[];
-  collections: { id: number; collected_at: string; method: string; fill_before: number | null; fill_after: number | null; user_name: string | null }[];
+  collections: { id: number; collected_at: string; method: string; fill_before: number | null; fill_after: number | null; user_name: string | null; user_simulated: boolean }[];
 };
 
 export default function BinPage() {
@@ -43,15 +43,16 @@ function BinDetail() {
             <dt>Lần liên lạc cuối</dt><dd>{fmtAgo(bin.last_seen)} ({bin.connection === 'ONLINE' ? 'trực tuyến' : bin.connection === 'OFFLINE' ? 'mất kết nối' : 'chưa kết nối'})</dd>
             <dt>Khu vực</dt><dd>{bin.area_name ?? '—'}</dd>
             <dt>Vị trí</dt><dd>{bin.lat !== null ? <a href={`https://www.google.com/maps?q=${bin.lat},${bin.lng}`} target="_blank" rel="noreferrer">{bin.lat}, {bin.lng}</a> : '—'}</dd>
+            {bin.site === 'HUST' && <><dt>Vị trí cần đổ</dt><dd>{bin.dump_name ? `${bin.dump_name} (${bin.dump_lat}, ${bin.dump_lng})` : '—'}</dd></>}
             <dt>Ngưỡng cảnh báo</dt><dd>sắp đầy {bin.warn_pct}% · đầy {bin.full_pct}%</dd>
             <dt>Hiệu chuẩn</dt><dd>rỗng {bin.height_cm} cm · đầy {bin.full_dist_cm} cm</dd>
             <dt>Nguồn</dt><dd>{bin.source === 'REAL' ? 'Thùng thật (ESP32)' : 'Thùng mô phỏng'}</dd>
             <dt>Cảnh báo</dt><dd>{bin.open_alerts.map((a) => ALERT_LABEL[a]).join(', ') || 'Không'}</dd>
           </dl>
-          <div className="row" style={{ marginTop: 12 }}>
+          {bin.site === 'HUST' ? <p className="muted">Thùng HUST chỉ ghi nhận thu rác khi cảm biến đo mức đầy về xanh.</p> : <div className="row" style={{ marginTop: 12 }}>
             <button className="primary" onClick={collect}>Xác nhận đã thu gom</button>
             {message && <span className="muted">{message}</span>}
-          </div>
+          </div>}
         </div>
         <div className="card">
           <div className="row" style={{ justifyContent: 'space-between' }}>
@@ -72,7 +73,7 @@ function BinDetail() {
             {[...(history?.collections ?? [])].reverse().map((c) => (
               <tr key={c.id}><td>{fmtTime(c.collected_at)}</td><td>{METHOD_LABEL[c.method]}</td>
                 <td>{c.fill_before === null ? '—' : `${Math.round(c.fill_before)}%`} → {c.fill_after === null ? '—' : `${Math.round(c.fill_after)}%`}</td>
-                <td>{c.user_name ?? ''}</td></tr>
+                <td>{c.user_name ?? ''}{c.user_simulated && <span className="muted"> (mô phỏng)</span>}</td></tr>
             ))}
           </tbody>
         </table>

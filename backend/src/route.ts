@@ -3,6 +3,7 @@
 // vì hàm trip của OSRM chỉ tối ưu thời gian và chỉ xấp xỉ khi có nhiều điểm.
 
 const OSRM = () => process.env.OSRM_URL || 'https://router.project-osrm.org';
+const FOOT_OSRM = () => process.env.FOOT_OSRM_URL || 'https://routing.openstreetmap.de/routed-foot'; // máy chủ trên chỉ có hồ sơ xe hơi
 export const MAX_STOPS = 98; // máy chủ OSRM nhận tối đa 100 tọa độ, trừ điểm đầu và cuối
 const EXACT_STOPS = 15;      // quy hoạch động: 2^15 × 15 × 15 ≈ 7 triệu phép tính
 const SEARCH_MS = 400;       // shortcut: chặn vòng lặp sự kiện 0,4 s mỗi lần tìm, chuyển sang worker nếu nhiều người dùng cùng lúc
@@ -109,14 +110,23 @@ function improve(M: number[][], p: number[], deadline: number): number[] {
   return p;
 }
 
-async function osrm(path: string, points: Point[], options: string): Promise<any> {
+async function osrm(path: string, points: Point[], options: string, base = OSRM()): Promise<any> {
   const coords = points.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
-  const res = await fetch(`${OSRM()}/${path}/v1/driving/${coords}?${options}`, {
+  const res = await fetch(`${base}/${path}/v1/driving/${coords}?${options}`, {
     headers: { 'user-agent': 'waste-collection-route-planner/1.0' }, signal: AbortSignal.timeout(12_000),
   });
   const body: any = await res.json();
   if (body.code !== 'Ok') throw new Error(`OSRM ${path}: ${body.code} ${body.message ?? ''}`);
   return body;
+}
+
+// Thời gian đi bộ (giây) giữa hai điểm theo dữ liệu OpenStreetMap
+// Nhớ kết quả: các cặp thùng – điểm đổ lặp lại, khỏi hỏi máy chủ công khai mỗi lần nhận việc
+const walks = new Map<string, number>();
+export async function walkSeconds(from: Point, to: Point): Promise<number> {
+  const key = [from.lat, from.lng, to.lat, to.lng].join();
+  if (!walks.has(key)) walks.set(key, (await osrm('route', [from, to], 'overview=false', FOOT_OSRM())).routes[0].duration);
+  return walks.get(key)!;
 }
 
 export async function planRoute<T extends Point & { id: number }>(start: Point, end: Point, stops: T[]) {

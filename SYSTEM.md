@@ -3,7 +3,9 @@
 Tài liệu này là **nguồn chuẩn** cho mọi quyết định triển khai. Khi code, báo cáo bài 2 và tài liệu này khác nhau, làm theo tài liệu này rồi ghi lại thay đổi ở [mục 12](#12-nhật-ký-quyết-định).
 Cách cài đặt và chạy từng bước nằm ở [README.md](README.md); sơ đồ lắp mạch ở [hardware/wiring.svg](hardware/wiring.svg).
 
-Cập nhật lần cuối: 22/12/2026.
+Phiên bản HUST only (sinh viên nhận việc, check-in, check-out): đặc tả ở [PHIEN-BAN-HUST.md](PHIEN-BAN-HUST.md).
+
+Cập nhật lần cuối: 23/12/2026.
 
 ---
 
@@ -11,7 +13,7 @@ Cập nhật lần cuối: 22/12/2026.
 
 - **Bài toán:** đo mức đầy thùng rác bằng cảm biến siêu âm, cảnh báo khi sắp đầy/đầy, lưu lịch sử và gợi ý thùng nào cần thu trước (báo cáo bài 2, nhóm 16, mã lớp 172929).
 - **Quy mô mô hình:** 1 thùng thật (ESP32) + nhiều thùng mô phỏng (bộ mô phỏng trong backend, hoặc script Python), trong một mạng LAN Wi-Fi.
-- **Người dùng:** quản trị (ADMIN) quản lý thùng, ngưỡng, tài khoản, xem thống kê; nhân viên thu gom (COLLECTOR) xem thùng cần thu trên điện thoại và xác nhận đã thu.
+- **Người dùng:** quản trị (ADMIN) quản lý thùng, ngưỡng, tài khoản, xem thống kê; nhân viên vệ sinh môi trường (COLLECTOR) xem thùng cần thu trên điện thoại và xác nhận đã thu. Phiên bản HUST có Nhân viên HUST (HUST_STAFF, toàn quyền) và Sinh viên HUST (STUDENT, chỉ trang Thu gom).
 - **Ngoài phạm vi** (theo báo cáo): pin dài hạn, mạng truyền xa (LoRa/NB-IoT), phân loại rác, tối ưu lộ trình xe.
 
 **Hướng đã chốt:** làm **đúng kiến trúc trong báo cáo** (MQTT + Node.js + PostgreSQL + Next.js). Không dùng hướng Flask + SQLite + HTTP trong repo `ducvuong29/Iot-Smart_Bin` của thành viên khác.
@@ -30,7 +32,7 @@ Thùng mô phỏng do bộ mô phỏng trong backend gửi qua MQTT bằng tài 
 | Lớp | Công nghệ | Thư mục | Cổng |
 |---|---|---|---|
 | Thiết bị | ESP32 DevKit V1 (WROOM-32), Arduino core ESP32 4.0.0, ArduinoJson 7, esp-mqtt có sẵn trong core | `firmware/smart_waste/` | – |
-| Mô phỏng | Chạy sẵn trong backend (`backend/src/sim.ts`); script Python 3.13 + paho-mqtt 2.x (`simulator/`) để thử tài khoản MQTT riêng, mất kết nối, lỗi cảm biến | `backend/src/sim.ts`, `simulator/` | – |
+| Mô phỏng | Chạy sẵn trong backend: thùng (`backend/src/sim.ts`) và người (`backend/src/people.ts`); script Python 3.13 + paho-mqtt 2.x (`simulator/`) để thử tài khoản MQTT riêng, mất kết nối, lỗi cảm biến | `backend/src/sim.ts`, `simulator/` | – |
 | Truyền thông | Mosquitto 2.1.4, tài khoản + ACL theo thùng | `broker/` | 1883 |
 | Backend | Node.js 26 (chạy thẳng TypeScript), Express 5, mqtt.js 5 (MQTT 5), pg, ws, zod, jsonwebtoken | `backend/` | 4000 (`/api`, `/ws`) |
 | CSDL | PostgreSQL 17 | – | 5432 |
@@ -50,6 +52,7 @@ Web gọi `/api/...` trên chính cổng 3000; Next.js chuyển tiếp sang back
 | Reed switch nắp | GPIO27 + GND | `INPUT_PULLUP`; LOW = nắp đóng. Nam châm trên nắp |
 | Nút "đã thu gom" | GPIO26 + GND | `INPUT_PULLUP`; chống dội 50 ms. Giữ khi cắm điện = mở trang cài đặt |
 | LED xanh / vàng / đỏ | GPIO25 / 33 / 32 | Mỗi LED qua 220 Ω, cực âm về GND |
+| Còi chủ động | GPIO19 | GPIO19 → 100 Ω → cực dương; cực âm → GND. Module còi 3 chân kêu ở mức thấp thì đổi `BUZZER_ON` |
 | Đo pin (tuỳ chọn) | GPIO34 | 2,2 kΩ / 2,2 kΩ (tỉ lệ 2); chỉ khi chạy pin 18650; mặc định tắt (`HAS_BATTERY_DIVIDER = false`) |
 
 **Chân cấm dùng:** GPIO0, 2, 5, 12, 15 (chân khởi động), GPIO6–11 (flash), GPIO1, 3 (Serial). GPIO34–39 chỉ đọc vào, không có kéo lên.
@@ -102,6 +105,12 @@ Các con số dưới đây là giá trị mặc định; tất cả là cột c
 ### 4.5 LED
 Theo mẫu OK gần nhất: xanh < `warn_pct` ≤ vàng < `full_pct` ≤ đỏ. Chưa có mẫu OK → tắt hết.
 
+**Mở nắp:** đèn đang hiện nhấp nháy ngay (0,2 s tắt, 0,2 s sáng) tới khi đóng nắp, cả hai phiên bản. Màu giữ nguyên vì nắp mở thì không đo. Lúc chờ check-in thì đèn check-in được ưu tiên.
+
+**Bíp khi đổi màu (bản Thường):** đèn mức đầy đổi từ màu này sang màu khác → còi bíp 1 tiếng 0,2 s, không cần mạng. Lần sáng đầu sau khi cấp điện không bíp. Bản HUST không bíp, còi dành cho check-in.
+
+**Check-in (bản HUST):** nhận lệnh `checkin on` → còi kêu 3 tiếng, xanh + vàng cùng sáng; bấm nút → hai đèn nháy 5 s (server chụp ảnh lúc hết 5 s) rồi về đèn mức đầy. Tự về sau 5 phút nếu không bấm. Hằng `CHECKIN_BLINK_MS` phải khớp `BLINK_MS` trong `backend/src/jobs.ts`.
+
 ## 5. Hợp đồng MQTT
 
 Tài khoản MQTT của thùng = **mã thùng** (`code`, khớp `^[A-Za-z0-9_-]{1,32}$`), client id = mã thùng. Backend dùng tài khoản `backend`.
@@ -111,8 +120,8 @@ Tài khoản MQTT của thùng = **mã thùng** (`code`, khớp `^[A-Za-z0-9_-]{
 | `smartwaste/bins/{code}/telemetry` | thùng → server | 1 / không | JSON mẫu đo (dưới đây) |
 | `smartwaste/bins/{code}/event` | thùng → server | 1 / không | `{"boot_id","seq","age_ms","type":"COLLECTION"}` |
 | `smartwaste/bins/{code}/status` | thùng → server | 1 / **có** | `online` khi kết nối; `offline` là LWT |
-| `smartwaste/bins/{code}/config` | server → thùng | 1 / **có** | `{"empty_cm","full_cm","warn_pct","full_pct","period_s","sample_s","change_pct","jump_pct","confirm_pct","tolerance_cm"}`. Thiếu khoá thì giữ giá trị cũ; cả bản tin bị bỏ nếu vô lý (rỗng ≤ đầy + 2, ngưỡng ngược, `sample_s` > `period_s`) |
-| `smartwaste/bins/{code}/cmd` | server → thùng | 1 / không | `{"cmd":"ping"}`, `{"cmd":"calibrate","target":"empty"\|"full"}`, `{"cmd":"collected"}` (chỉ thùng mô phỏng dùng) |
+| `smartwaste/bins/{code}/config` | server → thùng | 1 / **có** | `{"empty_cm","full_cm","warn_pct","full_pct","period_s","sample_s","change_pct","jump_pct","confirm_pct","tolerance_cm","level_beep"}`. `level_beep` = thùng ở bản Thường. Thiếu khoá thì giữ giá trị cũ; cả bản tin bị bỏ nếu vô lý (rỗng ≤ đầy + 2, ngưỡng ngược, `sample_s` > `period_s`) |
+| `smartwaste/bins/{code}/cmd` | server → thùng | 1 / không | `{"cmd":"ping"}`, `{"cmd":"calibrate","target":"empty"\|"full"}`, `{"cmd":"collected"}` (chỉ thùng mô phỏng dùng), `{"cmd":"checkin","on":true\|false}` (bản HUST: bật/tắt chờ bấm nút) |
 | `smartwaste/bins/{code}/reply` | thùng → server | 1 / không | `ping`: `boot_id, uptime_s, rssi, fill_pct, queue, lid_open`; `calibrate`: `target, distance_cm` (null nếu không đo được) |
 
 Mẫu telemetry (thùng thật và mô phỏng **cùng định dạng**):
@@ -146,7 +155,9 @@ Lược đồ trong [backend/src/schema.sql](backend/src/schema.sql), backend t�
 |---|---|---|
 | `areas` | `name, description, center_lat, center_lng` | |
 | `bins` | `code, name, area_id, lat, lng, height_cm, full_dist_cm, warn_pct, full_pct, period_s, sample_s, change_pct, jump_pct, confirm_pct, tolerance_cm, drop_pct, source (REAL/SIMULATED), status (ACTIVE/HIDDEN/DELETED), deleted_at` (cột `image_url` cũ còn nhưng không dùng) | `code` UNIQUE trên mọi thùng, kể cả đã xoá (mã đã xoá không được dùng lại); `height_cm > full_dist_cm + 2`; `warn_pct < full_pct`; API thêm `sample_s ≤ period_s`. Cột tham số đo thêm bằng `ALTER TABLE … ADD COLUMN IF NOT EXISTS` |
-| `users` | `name, email, password_hash (scrypt), role (ADMIN/COLLECTOR)` | `email` UNIQUE |
+| `bins` (bản HUST) | `site (PUBLIC/HUST), dump_name, dump_lat, dump_lng, camera_url` | `site` mặc định PUBLIC |
+| `users` | `name, email, password_hash (scrypt), role (ADMIN/COLLECTOR/HUST_STAFF/STUDENT), sim_no (khác NULL = người mô phỏng)` | `email` UNIQUE |
+| `jobs` | `bin_id, user_id, description, dump_lat, dump_lng, fill_before, status (CLAIMED/CHECKED_IN/DONE/EXPIRED/NO_CHECKOUT), claimed_at, checkin_deadline, collected_at, checkin_at, checkin_photo, walk_s, checkout_deadline, checkout_at, checkout_lat, checkout_lng, checkout_photo, ended_at, warning` | Một việc đang làm cho mỗi thùng và mỗi người (2 index UNIQUE một phần). `warning` có nội dung = 1 tick |
 | `telemetry` | `bin_id, boot_id, seq, measured_at, received_at, distance_cm, fill_pct, lid_open, rssi, battery_v, quality` | **UNIQUE(bin_id, boot_id, seq)** |
 | `collection_events` | `bin_id, user_id, collected_at, fill_before, fill_after, method (AUTO_DETECT/BUTTON/MANUAL)` | |
 | `alerts` | `bin_id, type (WARN/FULL/OFFLINE/SENSOR_FAULT/DROP), detail (số liệu gây cảnh báo), created_at, resolved_at, resolved_by` | Một cảnh báo **đang mở** cho mỗi (thùng, loại) |
@@ -170,13 +181,22 @@ Khác báo cáo: thêm `bins.period_s` và các tham số đo; không dùng ản
 | Trạng thái thùng | `OFFLINE` > `FULL` > `WARN` > `NORMAL`; chưa có dữ liệu = `UNKNOWN` | `binState` |
 | Thứ tự ưu tiên | FULL → WARN → NORMAL → UNKNOWN → OFFLINE; cùng nhóm: dự kiến đầy sớm hơn, rồi đầy hơn | `priorityOrder` |
 | Gợi ý lộ trình | Chỉ thùng FULL/WARN; đi tới thùng gần nhất kế tiếp (không tối ưu toàn tuyến); thiếu toạ độ xếp cuối | `routeOrder` |
+| Tách phiên bản | Vai trò → `site` (`siteOf`); mọi truy vấn thùng, cảnh báo, thống kê, CSV lọc theo `site`; mọi đường `/bins/:id/...` bị chặn chung nếu khác `site` | `auth.ts`, `api.ts` |
+| Thu gom thùng HUST | Chỉ tính khi mẫu OK về xanh (`< warn_pct`); nút là check-in, không xác nhận tay trên web, không gộp 10 phút | `mqtt.ts`, `jobs.ts` |
+| Nhận việc | Thùng đỏ, 5 phút để check-in; check-out trong 2 × thời gian đi bộ; quá hạn do `sweepJobs` đóng mỗi 2 s | `jobs.ts` |
+| Người mô phỏng | 5 nhân viên (bản Thường) và 6 sinh viên (bản HUST), tài khoản có `users.sim_no`, không đăng nhập được. Chỉ đụng thùng SIMULATED. Thao tác tại thùng đi qua MQTT, thao tác web gọi đúng hàm của API; hệ thống tự tính hạn, cảnh báo, lịch sử | `people.ts` |
+| Sinh viên mô phỏng làm gì | ≈ 60% đạt, 10% check-out cách điểm đổ 150–1500 m, 8% thiếu tọa độ, 10% nhận rồi không tới, 5% đổ rác mà không bấm nút, 7% không check-out. Quyết định theo mã việc nên khởi động lại vẫn làm tiếp | `plan` |
+| Nhân viên mô phỏng làm gì | Tới khu vực nhiều thùng đỏ nhất, thu tối đa 6 thùng theo thứ tự gần nhất; 50% bấm nút, 85% xác nhận trên web (có tên), 6% đổ dở (cảnh báo `DROP`), đôi khi bỏ dở tuyến. Thời gian đi chạy nhanh theo `SIM_SPEED` | `collectorsTick` |
+| Tick cảnh báo sinh viên | Không check-out, thiếu tọa độ, hoặc cách điểm đổ > 100 m | `checkoutWarning`, `sweepJobs` |
 | Múi giờ thống kê | `TZ_NAME` (mặc định `Asia/Ho_Chi_Minh`) | `api.ts` |
 
 Mọi hằng số nghiệp vụ nằm ở đầu `backend/src/analytics.ts` và đầu firmware; đổi ở đó, không rải số trong code.
 
 ## 8. API (backend, tiền tố `/api`)
 
-Đăng nhập trả JWT (HS256, hạn 12 giờ), gửi bằng `Authorization: Bearer <token>`. Sai mật khẩu quá 10 lần / 15 phút / IP → 429.
+Đăng nhập trả JWT (HS256, hạn 12 giờ), gửi bằng `Authorization: Bearer <token>`. Sai mật khẩu quá 10 lần / 15 phút / tài khoản → 429 (không đếm theo IP vì mọi máy qua web có chung một IP).
+
+Cột Quyền ghi ADMIN nghĩa là ADMIN hoặc HUST_STAFF, mỗi bên chỉ trong phiên bản của mình.
 
 | Phương thức, đường dẫn | Quyền | Việc |
 |---|---|---|
@@ -198,7 +218,12 @@ Mọi hằng số nghiệp vụ nằm ở đầu `backend/src/analytics.ts` và 
 | `GET /alerts` (`?status=all`); `POST /alerts/:id/resolve` | đăng nhập | Cảnh báo |
 | `GET /stats` | đăng nhập | Theo khu vực, thu gom/ngày, mức đầy và thu gom theo giờ (7 ngày) |
 | `GET /export/telemetry.csv?from=&to=&bin=` | ADMIN | CSV (mặc định 7 ngày, tối đa 200 000 dòng) |
-| `GET /users`, `POST /users` | ADMIN | Tài khoản (mật khẩu ≥ 8 ký tự) |
+| `GET /users`, `POST /users` | ADMIN | Tài khoản (mật khẩu ≥ 8 ký tự). ADMIN quản lý ADMIN, COLLECTOR, HUST_STAFF; HUST_STAFF quản lý HUST_STAFF, STUDENT |
+| `POST /bins/:id/claim` | STUDENT | Nhận việc; 409 nếu thùng không đỏ, đã có người nhận hoặc đang có việc khác |
+| `GET /jobs/current` | STUDENT | Việc đang làm của mình (`remaining_ms`), hoặc null |
+| `POST /jobs/checkout` `{photo (JPEG base64), at: {lat,lng} \| null}` | STUDENT | Check-out; trả `{warning}` |
+| `POST /jobs/simulate` `{action: empty \| button}` | STUDENT | Giả lập ở thùng mô phỏng mình đang nhận. Thùng thật luôn bị từ chối: phải lấy rác ra thật |
+| `GET /jobs`, `GET /jobs/:id/photo/(checkin\|checkout)` | HUST_STAFF (ADMIN không xem được) | Lịch sử nhận việc và ảnh |
 
 **WebSocket `/ws`** chỉ phát thông báo, không có dữ liệu nhạy cảm nên không xác thực: `{type: "changed", bin_id}`, `{type: "alert", alert}`, `{type: "reply", bin_id, data}`. Web nhận thông báo rồi tự gọi lại REST.
 
@@ -206,13 +231,14 @@ Mọi hằng số nghiệp vụ nằm ở đầu `backend/src/analytics.ts` và 
 
 | Trang | Ai dùng | Nội dung |
 |---|---|---|
-| `/login` | mọi người | Đăng nhập; ADMIN vào `/`, COLLECTOR vào `/collector` |
+| `/login` | mọi người | Đăng nhập chung cho hai phiên bản; ADMIN, HUST_STAFF vào `/`, COLLECTOR, STUDENT vào `/collector`. Nút "Phiên bản HUST only" trên thanh điều hướng chỉ dẫn tới đây |
+| `/history` | HUST_STAFF | Lịch sử nhận việc: mô tả, giờ nhận, check-in (giờ, ảnh), check-out (giờ, tọa độ, ảnh), kết quả, tick cảnh báo |
 | `/` | ADMIN | Chỉ số tổng (đang theo dõi, bình thường, đầy, sắp đầy, mất kết nối, số cảnh báo mở), bản đồ (OpenStreetMap, cần Internet cho nền), "Danh sách thu gom" và "Theo khu vực" có thanh cuộn riêng và bấm tiêu đề cột để sắp tăng/giảm, thống kê, xuất CSV; cuối trang mục "Bất thường" (cảm biến nghi ngờ, giảm bất thường, mất kết nối) kèm nguyên nhân và số liệu đo (`alerts.detail`), có nút "Đã xử lý"; Danh sách thu gom có cột "Lần thu gần nhất" (bao lâu trước, thu bao nhiêu %) |
 | `/bins/[id]` | đăng nhập | Vị trí, mức đầy, tốc độ, dự kiến đầy, lần thu gom gần nhất, biểu đồ 6 giờ / 24 giờ / 7 ngày, nút xác nhận thu gom |
-| `/collector` | ADMIN và COLLECTOR | Bản đồ màu theo trạng thái; danh sách mọi thùng không ẩn, lọc theo khu vực (bản đồ cũng chỉ hiện và căn theo khu vực đang lọc), sắp theo ưu tiên hoặc mức đầy tăng/giảm, 10 thùng mỗi trang. Nút "Tìm đường tối ưu": chọn điểm đầu/cuối (thùng hoặc bấm bản đồ), tối ưu tổng quãng đường; tuyến tô màu trên đường, thùng đánh số thứ tự. Xác nhận đã thu ở trang chi tiết thùng |
+| `/collector` | ADMIN và COLLECTOR | Bản đồ màu theo trạng thái; danh sách mọi thùng không ẩn, lọc theo khu vực (bản đồ cũng chỉ hiện và căn theo khu vực đang lọc), sắp theo ưu tiên hoặc mức đầy tăng/giảm, 10 thùng mỗi trang. Nút "Tìm đường tối ưu": chọn điểm đầu/cuối (thùng hoặc bấm bản đồ), tối ưu tổng quãng đường; tuyến tô màu trên đường, thùng đánh số thứ tự. Xác nhận đã thu ở trang chi tiết thùng. Bản HUST: thêm vị trí cần đổ, nút "Nhận việc này", thẻ "Việc của bạn" có đếm ngược và form check-out |
 | `/admin` | ADMIN | Một form thùng chia 3 nhóm (thông tin thùng, hiệu chuẩn và ngưỡng, thông số đo và gửi); khu vực chọn hoặc gõ tên mới ngay trong form (`area_name`, tự tạo nếu chưa có, không phân biệt hoa thường); ẩn/hiện lại/xoá mềm/khôi phục thùng; tài khoản; ping và hiệu chuẩn thùng thật |
 
-Token lưu trong `localStorage`. Trang tự làm mới khi có WebSocket, dự phòng 30 s/lần.
+Token lưu trong `sessionStorage`: mỗi tab một phiên riêng, đóng tab là phải đăng nhập lại. Trang tự làm mới khi có WebSocket, dự phòng 30 s/lần.
 
 ## 10. Cấu hình và vận hành
 
@@ -225,6 +251,10 @@ Token lưu trong `localStorage`. Trang tự làm mới khi có WebSocket, dự p
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Tài khoản quản trị tạo khi bảng `users` còn trống |
 | `TZ_NAME` | Múi giờ thống kê |
 | `OSRM_URL` | Máy chủ tìm đường; trống thì dùng `https://router.project-osrm.org` (máy chủ thử nghiệm công khai, tọa độ thùng được gửi tới đó) |
+
+`FOOT_OSRM_URL`: máy chủ tính đường đi bộ cho hạn check-out; trống thì dùng `https://routing.openstreetmap.de/routed-foot` (công khai).
+
+**HTTPS cho điện thoại:** `npm run https` trong `web` mở cổng 3443, chuyển tiếp sang 3000 và `/ws` của 4000, chứng chỉ tự ký trong `web/certs/` (không commit). Cần vì trình duyệt chỉ cho lấy GPS trên HTTPS.
 
 Web: `BACKEND_URL` (chuyển tiếp `/api`), `NEXT_PUBLIC_BACKEND_PORT` (cổng WebSocket, áp dụng lúc build).
 
@@ -242,6 +272,7 @@ Web: `BACKEND_URL` (chuyển tiếp `/api`), `NEXT_PUBLIC_BACKEND_PORT` (cổng 
 | Backend | `npm test` 9/9 (phân tích, phân loại giảm, bộ mô phỏng); chạy thử với Mosquitto 2.1.4 + PGlite: chống trùng, ACL, cảnh báo, tự phát hiện + gộp thu gom, ping/hiệu chuẩn, phân quyền, CSV. **PostgreSQL 17.12 thật (23/12/2026):** BIN-01 + 25 thùng mô phỏng chạy liên tục; ẩn/hiện lại/xoá mềm/khôi phục, mã không trùng, khu vực gõ tên, cảnh báo giảm bất thường kèm số liệu đạt | Số liệu chi tiết cho cảm biến bất thường và mất kết nối chưa gặp trường hợp thật |
 | Web | `next build` thành công; xem trực tiếp: Tổng quan (sắp xếp cột, lần thu gần nhất, mục Bất thường), Thu gom (lọc khu vực, bản đồ theo lọc, sắp mức đầy, phân trang), Quản trị (form 3 nhóm, xoá mềm/khôi phục) | Trên điện thoại thật |
 | Hệ thống | N5: 26 thùng (1 thật + 25 mô phỏng) chạy đồng thời | N2 (độ trễ p95), N3 (mất Wi-Fi 5 phút), N6 (168 giờ) |
+| Phiên bản HUST | 23/12/2026: 29 bước chạy trọn luồng với CSDL, broker tạm, ESP32 giả và camera giả (tách dữ liệu hai bên, hai người nhận cùng lúc, về vàng chưa tính, camera lỗi, quá hạn, tick, lịch sử); giao diện thử bằng thùng mô phỏng; firmware đã nạp vào BIN-01: còi kêu 3 tiếng, đèn vàng + xanh sáng rồi nháy, nút bấm tới được server. **Trọn luồng trên BIN-01 thật** (nhận việc, thu rác về xanh, còi, nút, ảnh từ điện thoại realme, check-out có GPS và ảnh) | Check-out trong 100 m quanh điểm đổ (không bị tick) |
 
 ## 12. Nhật ký quyết định
 
@@ -272,8 +303,24 @@ Web: `BACKEND_URL` (chuyển tiếp `/api`), `NEXT_PUBLIC_BACKEND_PORT` (cổng 
 | 23/12/2026 | Thêm cảnh báo `DROP` (giảm 5–30%), mục "Bất thường" cuối Tổng quan, bản đồ trang Thu gom theo bộ lọc. Mô phỏng thêm thu gom khi sắp đầy và đôi khi giảm 8–23% | Người dùng: giảm ≥ 30% là thu gom, giảm ít hơn là cảnh báo |
 | 23/12/2026 | Cột `alerts.detail`: giảm bất thường ghi mức trước → sau, mức giảm, khoảng cách; cảm biến nghi ngờ ghi 3 số đo; mất kết nối ghi giờ tin cuối hoặc LWT. API `/bins` trả `last_collected_pct` (mức trước thu − mức sau thu, thiếu mức sau thì lấy mẫu OK đầu tiên sau lúc thu). Mô phỏng khởi động lại sau một lần thu chưa kịp đo thì bắt đầu từ gần 0% | Người dùng muốn rõ nguyên nhân bất thường và lượng rác mỗi lần thu |
 | 23/12/2026 | Tìm đường tối ưu: OSRM cho bảng quãng đường và hình tuyến; thứ tự tự tính bằng quy hoạch động Held–Karp (≤ 15 thùng, chắc chắn tối ưu) hoặc tìm kiếm cục bộ lặp 0,4 s (nhiều hơn). Không tính kẹt xe | Người dùng chọn hướng mã nguồn mở, không phụ thuộc API trả phí. Đối chiếu bộ giải chính xác HiGHS trên 25 thùng: trùng lời giải tối ưu. Chỉ tối ưu quãng đường: khi chưa có dữ liệu kẹt xe, tối ưu thời gian chênh trung bình chưa tới 1% |
+| 23/12/2026 | Thêm phiên bản HUST only dùng chung mã nguồn, CSDL và trang đăng nhập; vai trò quyết định phiên bản (`bins.site`). BIN-01 và BIN-02 chuyển sang HUST, thêm HUST-01…05 mô phỏng | Người dùng yêu cầu. Không tách hai hệ thống để khỏi sửa hai nơi; BIN-01 là thùng duy nhất có nút, còi và camera |
+| 23/12/2026 | Backend tải ảnh từ điện thoại camera, ESP32 chỉ ra lệnh chụp bằng nút | Ảnh vài trăm KB vượt RAM và hàng đợi MQTT của ESP32 |
+| 23/12/2026 | Thời gian đi bộ lấy từ OSRM hồ sơ đi bộ của OpenStreetMap Đức, không dùng máy chủ OSRM của phần tìm đường | Máy chủ kia chỉ có hồ sơ xe hơi, thời gian quá ngắn cho người đi bộ mang rác |
+| 23/12/2026 | Ảnh mặt lưu trong PostgreSQL (`bytea`), chỉ HUST_STAFF tải được, không cho lưu đệm | Dữ liệu cá nhân; không để file ảnh nằm rời trên đĩa |
+| 23/12/2026 | Thùng HUST mô phỏng không tự giảm mức đầy (kể cả giảm một phần); chỉ vơi khi có người nhận việc tới đổ, và về xanh. Thùng thật không có nút giả lập đổ rác | Bản HUST mô tả việc thu rác ngoài đời: người thật làm thật, cảm biến đo về xanh mới tính |
+| 23/12/2026 | Mở nắp thì đèn đang hiện nhấp nháy ngay | Người dùng yêu cầu, để thấy thùng đang mở và chưa đo |
+| 23/12/2026 | Còi bíp 1 tiếng mỗi lần đèn đổi màu ở bản Thường (`level_beep` trong `config`) | Người dùng yêu cầu. Server quyết định theo phiên bản của thùng nên chuyển thùng qua lại không phải nạp lại firmware |
+| 23/12/2026 | Thêm người mô phỏng (`people.ts`); thùng mô phỏng không còn tự về 0 | Trước đó 440 lần thu rác mỗi ngày không có người thu. Một hành động mô phỏng phải để lại dữ liệu như người thật trên cả luồng |
+| 23/12/2026 | Gộp thu gom giữ tên người: nút hoặc cảm biến ghi trước, xác nhận trên web sau thì điền `user_id` | Trước đó tên người thu bị mất, kể cả với người thật |
+| 23/12/2026 | Ảnh của sinh viên mô phỏng là nhân vật vẽ Open Peeps (Pablo Stanley, CC0 1.0, tải qua DiceBear), trong `backend/sim-photos/` | Giấy phép cho dùng tự do, không dùng mặt người thật |
+| 23/12/2026 | Phiên đăng nhập chuyển từ `localStorage` sang `sessionStorage` | Mở nhiều tab với nhiều tài khoản cùng lúc trên một trình duyệt |
+| 23/12/2026 | BIN-01 (thùng thật) là thùng thử chính của bản HUST, vị trí giả định trong khuôn viên | Chỉ thùng này có còi, đèn, nút và camera |
+| 23/12/2026 | Còi ở GPIO19 | Chân trống, không phải chân khởi động |
 
 ## 13. Việc còn mở
+
+- [ ] Bản HUST: sửa tọa độ BIN-01 và các điểm đổ (đang là số mẫu).
+- [ ] Bản HUST: quy định thời hạn giữ ảnh mặt sinh viên và xin đồng ý trước khi chụp.
 
 - [x] Cài PostgreSQL 17, tạo CSDL `smartwaste`, backend đã kết nối thành công (22/12/2026).
 - [ ] Đổi mật khẩu `postgres` (đang là mật khẩu yếu) nếu máy dùng chung.

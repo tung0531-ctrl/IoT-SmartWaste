@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { q } from './db.ts';
 import { broadcast } from './ws.ts';
 import { classifyDrop } from './analytics.ts';
+import { activeJob, jobButton, jobCollected } from './jobs.ts';
 import {
   type Bin, clock, evaluateAlerts, getBinByCode, lastSeen, lwt, num1, openAlert, recordCollection, resolveAlerts,
 } from './state.ts';
@@ -98,7 +99,9 @@ async function handle(topic: string, text: string) {
   const measuredAt = new Date(now - parsed.data.age_ms);
 
   if (kind === 'event') {
-    await recordCollection(bin, 'BUTTON', measuredAt, null, null);
+    // Thùng HUST: nút là check-in, thu rác chỉ tính khi cảm biến đo về xanh
+    if (bin.site === 'HUST') await jobButton(bin, measuredAt);
+    else await recordCollection(bin, 'BUTTON', measuredAt, null, null);
     return broadcast({ type: 'changed', bin_id: bin.id });
   }
 
@@ -115,10 +118,16 @@ async function handle(topic: string, text: string) {
       `SELECT fill_pct FROM telemetry WHERE bin_id = $1 AND quality = 'OK' AND NOT lid_open AND fill_pct IS NOT NULL
        AND measured_at < $2 ORDER BY measured_at DESC LIMIT 1`, [bin.id, measuredAt]);
     const kind = prev ? classifyDrop(prev.fill_pct, t.fill_pct, bin.drop_pct, bin.change_pct) : null;
-    if (kind === 'COLLECTION') await recordCollection(bin, 'AUTO_DETECT', measuredAt, prev.fill_pct, t.fill_pct);
-    if (kind === 'DROP') {
+    const green = t.fill_pct < bin.warn_pct;
+    const job = bin.site === 'HUST' ? await activeJob(bin.id) : undefined;
+    if (job?.status === 'CLAIMED' && !job.collected_at && green && job.claimed_at <= measuredAt) {
+      await jobCollected(bin, job, measuredAt, t.fill_pct);
+    } else if (kind === 'COLLECTION' && (bin.site === 'PUBLIC' || green)) {
+      await recordCollection(bin, 'AUTO_DETECT', measuredAt, prev.fill_pct, t.fill_pct);
+    } else if (kind && !job) { // đang có người nhận việc thì rác vơi dần là bình thường
       await openAlert(bin, 'DROP', `Lúc ${clock(measuredAt)} mức đầy giảm ${num1(prev.fill_pct)}% → ${num1(t.fill_pct)}% ` +
-        `(−${num1(prev.fill_pct - t.fill_pct)}%, khoảng cách ${num1(t.distance_cm ?? 0)} cm), chưa tới ngưỡng thu gom ${num1(bin.drop_pct)}%`);
+        `(−${num1(prev.fill_pct - t.fill_pct)}%, khoảng cách ${num1(t.distance_cm ?? 0)} cm), ` +
+        (kind === 'DROP' ? `chưa tới ngưỡng thu gom ${num1(bin.drop_pct)}%` : `chưa về mức xanh (dưới ${bin.warn_pct}%)`));
     }
   }
   await evaluateAlerts(bin);
@@ -151,6 +160,7 @@ export function publishConfig(bin: Bin) {
   const config = {
     empty_cm: bin.height_cm, full_cm: bin.full_dist_cm, warn_pct: bin.warn_pct, full_pct: bin.full_pct, period_s: bin.period_s,
     sample_s: bin.sample_s, change_pct: bin.change_pct, jump_pct: bin.jump_pct, confirm_pct: bin.confirm_pct, tolerance_cm: bin.tolerance_cm,
+    level_beep: bin.site === 'PUBLIC', // bản HUST dành còi cho check-in
   };
   client.publish(`smartwaste/bins/${bin.code}/config`, JSON.stringify(config), { qos: 1, retain: true });
 }

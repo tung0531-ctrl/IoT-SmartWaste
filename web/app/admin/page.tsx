@@ -1,16 +1,16 @@
 'use client';
 import { type FormEvent, useState } from 'react';
 import { Shell, StateBadge } from '@/components/Shell';
-import { api, type Bin, useLive, useSocket } from '@/lib/api';
+import { api, type Bin, getUser, isHust, type Role, ROLE_LABEL, useLive, useSocket } from '@/lib/api';
 
 type Area = { id: number; name: string };
-type UserRow = { id: number; name: string; email: string; role: string };
+type UserRow = { id: number; name: string; email: string; role: Role; simulated: boolean };
 type DeletedBin = { id: number; code: string; name: string; deleted_at: string };
 
 const num = (v: FormDataEntryValue | null) => (v === null || v === '' ? null : Number(v));
 
 export default function AdminPage() {
-  return <Shell adminOnly><Admin /></Shell>;
+  return <Shell roles={['ADMIN', 'HUST_STAFF']}><Admin /></Shell>;
 }
 
 function Admin() {
@@ -18,6 +18,7 @@ function Admin() {
   const { data: deleted, reload: reloadDeleted } = useLive<DeletedBin[]>('/bins/deleted');
   const { data: areas, reload: reloadAreas } = useLive<Area[]>('/areas');
   const { data: users, reload: reloadUsers } = useLive<UserRow[]>('/users');
+  const hust = isHust(getUser()!.role); // Shell đã chặn khi chưa đăng nhập
   const [editing, setEditing] = useState<Bin | null>(null);
   const [error, setError] = useState('');
   const [replies, setReplies] = useState<string[]>([]);
@@ -43,7 +44,8 @@ function Admin() {
       full_pct: num(f.get('full_pct')), period_s: num(f.get('period_s')),
       sample_s: num(f.get('sample_s')), change_pct: num(f.get('change_pct')), jump_pct: num(f.get('jump_pct')),
       confirm_pct: num(f.get('confirm_pct')), tolerance_cm: num(f.get('tolerance_cm')), drop_pct: num(f.get('drop_pct')), source: f.get('source'),
-      status: f.get('status') ?? 'ACTIVE',
+      status: f.get('status') ?? 'ACTIVE', site: f.get('site'),
+      dump_name: f.get('dump_name') || null, dump_lat: num(f.get('dump_lat')), dump_lng: num(f.get('dump_lng')), camera_url: f.get('camera_url') || null,
     };
     const form = e.currentTarget;
     run(async () => {
@@ -87,7 +89,15 @@ function Admin() {
             <label>Vĩ độ<input name="lat" type="number" step="any" defaultValue={b?.lat ?? ''} /></label>
             <label>Kinh độ<input name="lng" type="number" step="any" defaultValue={b?.lng ?? ''} /></label>
             <label>Nguồn<select name="source" defaultValue={b?.source ?? 'REAL'}><option value="REAL">Thùng thật</option><option value="SIMULATED">Mô phỏng</option></select></label>
+            <label>Phiên bản<select name="site" defaultValue={b?.site ?? (hust ? 'HUST' : 'PUBLIC')}><option value="PUBLIC">Bên ngoài</option><option value="HUST">HUST only</option></select></label>
             {b && <label>Hiển thị<select name="status" defaultValue={b.status}><option value="ACTIVE">Đang dùng</option><option value="HIDDEN">Ẩn</option></select></label>}
+          </div>
+          <h3 className="group">Thùng HUST: vị trí cần đổ và camera</h3>
+          <div className="form">
+            <label>Tên vị trí cần đổ<input name="dump_name" maxLength={100} defaultValue={b?.dump_name ?? ''} /></label>
+            <label>Vĩ độ điểm đổ<input name="dump_lat" type="number" step="any" defaultValue={b?.dump_lat ?? ''} /></label>
+            <label>Kinh độ điểm đổ<input name="dump_lng" type="number" step="any" defaultValue={b?.dump_lng ?? ''} /></label>
+            <label>Địa chỉ ảnh camera<input name="camera_url" type="url" defaultValue={b?.camera_url ?? ''} placeholder="http://192.168.0.105:8080/shot.jpg" /></label>
           </div>
           <h3 className="group">Hiệu chuẩn và ngưỡng</h3>
           <div className="form">
@@ -167,11 +177,11 @@ function Admin() {
             <label>Tên<input name="name" required /></label>
             <label>Email<input name="email" type="email" required /></label>
             <label>Mật khẩu (≥ 8 ký tự)<input name="password" type="password" minLength={8} required /></label>
-            <label>Vai trò<select name="role"><option value="COLLECTOR">Nhân viên thu gom</option><option value="ADMIN">Quản trị</option></select></label>
+            <label>Vai trò<select name="role">{(hust ? ['STUDENT', 'HUST_STAFF'] as const : ['COLLECTOR', 'ADMIN', 'HUST_STAFF'] as const).map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}</select></label>
             <button className="primary">Tạo tài khoản</button>
           </form>
           <div className="table-box" style={{ marginTop: 12 }}><table><tbody>
-            {users?.map((u) => <tr key={u.id}><td>{u.name}</td><td>{u.email}</td><td>{u.role === 'ADMIN' ? 'Quản trị' : 'Nhân viên'}</td></tr>)}
+            {users?.map((u) => <tr key={u.id}><td>{u.name}</td><td>{u.email}</td><td>{ROLE_LABEL[u.role]}{u.simulated && <span className="muted"> (mô phỏng)</span>}</td></tr>)}
           </tbody></table></div>
         </div>
     </>

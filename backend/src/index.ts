@@ -2,10 +2,12 @@ import { createServer } from 'node:http';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { ZodError } from 'zod';
 import { initSchema, q } from './db.ts';
-import { hashPassword } from './auth.ts';
+import { hashPassword, requireAuth } from './auth.ts';
 import { api } from './api.ts';
 import { startMqtt } from './mqtt.ts';
 import { startSimulator } from './sim.ts';
+import { startPeople } from './people.ts';
+import { sweepJobs } from './jobs.ts';
 import { type Bin, clock, connection, lastSeen, loadLastSeen, openAlert } from './state.ts';
 import { attachWebSocket, broadcast } from './ws.ts';
 
@@ -27,6 +29,7 @@ await loadLastSeen();
 
 const app = express();
 app.set('trust proxy', 'loopback'); // web Next.js chuyển tiếp /api từ cùng máy
+app.use('/api/jobs/checkout', requireAuth('STUDENT'), express.json({ limit: '4mb' })); // có ảnh kèm theo
 app.use(express.json({ limit: '20kb' }));
 app.use('/api', api);
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
@@ -39,6 +42,7 @@ const server = createServer(app);
 attachWebSocket(server);
 startMqtt();
 startSimulator();
+await startPeople();
 
 // Phát hiện thiết bị im lặng quá 2 chu kỳ gửi (bổ sung cho LWT của broker)
 setInterval(async () => {
@@ -53,6 +57,9 @@ setInterval(async () => {
     console.error('[watchdog]', (e as Error).message);
   }
 }, 5000);
+
+// Đóng các việc quá hạn check-in / check-out (phiên bản HUST)
+setInterval(() => sweepJobs().catch((e) => console.error('[viec]', e.message)), 2000);
 
 const port = Number(process.env.PORT ?? 4000);
 server.listen(port, '0.0.0.0', () => console.log(`Backend chay tai http://localhost:${port} (API /api, WebSocket /ws)`));

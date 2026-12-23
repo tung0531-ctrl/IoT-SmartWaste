@@ -55,7 +55,7 @@ export function priorityOrder<T extends { state: BinState; eta: number | null; f
     (b.fill_pct ?? -1) - (a.fill_pct ?? -1));
 }
 
-function distanceKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
+export function distanceKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
   const rad = Math.PI / 180;
   const dLat = (b.lat - a.lat) * rad;
   const dLng = (b.lng - a.lng) * rad;

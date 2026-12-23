@@ -16,7 +16,7 @@ type Stats = {
 };
 
 export default function Dashboard() {
-  return <Shell adminOnly><DashboardBody /></Shell>;
+  return <Shell roles={['ADMIN', 'HUST_STAFF']}><DashboardBody /></Shell>;
 }
 
 function DashboardBody() {
@@ -46,7 +46,7 @@ function DashboardBody() {
   });
 
   async function exportCsv() {
-    const res = await fetch('/api/export/telemetry.csv', { headers: { authorization: `Bearer ${localStorage.getItem('token')}` } });
+    const res = await fetch('/api/export/telemetry.csv', { headers: { authorization: `Bearer ${sessionStorage.getItem('token')}` } });
     const url = URL.createObjectURL(await res.blob());
     Object.assign(document.createElement('a'), { href: url, download: 'telemetry.csv' }).click();
     URL.revokeObjectURL(url);

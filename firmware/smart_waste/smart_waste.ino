@@ -21,6 +21,7 @@ constexpr int PIN_BUTTON = 26;      // nút "đã thu" -> GND, LOW = đang nhấ
 constexpr int PIN_LED_GREEN = 25;
 constexpr int PIN_LED_YELLOW = 33;
 constexpr int PIN_LED_RED = 32;
+constexpr int PIN_BUZZER = 19;      // còi chủ động qua 100 ohm -> GND
 constexpr int PIN_BATTERY = 34;     // chia áp 2,2k/2,2k (tỉ lệ 2), chỉ dùng khi chạy pin 18650
 constexpr bool HAS_BATTERY_DIVIDER = false;
 
@@ -28,6 +29,11 @@ constexpr bool HAS_BATTERY_DIVIDER = false;
 constexpr size_t QUEUE_SIZE = 200;   // khoảng 3 giờ mẫu định kỳ 60 s
 constexpr uint32_t ACK_TIMEOUT_MS = 5000;
 constexpr uint32_t DEBOUNCE_MS = 50;
+constexpr int BUZZER_ON = HIGH;                       // module còi 3 chân kêu ở mức thấp thì đổi thành LOW
+constexpr uint32_t CHECKIN_WAIT_MS = 5 * 60 * 1000;   // mất mạng, không nhận được lệnh tắt: tự về đèn mức đầy
+constexpr uint32_t CHECKIN_BLINK_MS = 5000;           // nháy trước khi server chụp, khớp BLINK_MS trong backend/src/jobs.ts
+constexpr uint32_t LID_BLINK_MS = 200;                // nắp mở: đèn đang hiện nhấp nháy, mỗi nhịp tắt / sáng
+constexpr uint32_t LEVEL_BEEP_MS = 200;               // tiếng bíp khi đèn mức đầy đổi màu (bản Thường)
 const char *AP_PASSWORD = "12345678";  // mật khẩu Wi-Fi cài đặt, nên đổi
 
 // ---------- Cấu hình lưu trong flash ----------
@@ -42,6 +48,7 @@ struct Settings {
   float jumpPct = 30;        // nhảy từ ngần này % mà nắp không mở thì chờ xác nhận
   float confirmPct = 5;      // mẫu kế tiếp lệch dưới ngần này % thì xác nhận
   float toleranceCm = 5;     // gần hơn vạch đầy quá ngần này cm thì nghi ngờ (vật chạm/che cảm biến)
+  bool levelBeep = false;    // còi bíp khi đèn đổi màu; server bật cho thùng bản Thường (bản HUST dùng còi để báo check-in)
 } cfg;
 Preferences prefs;
 uint32_t bootId = 0;
@@ -64,6 +71,7 @@ void loadSettings() {
   cfg.jumpPct = prefs.getFloat("jump", 30);
   cfg.confirmPct = prefs.getFloat("conf", 5);
   cfg.toleranceCm = prefs.getFloat("tol", 5);
+  cfg.levelBeep = prefs.getBool("lbeep", false);
   bootId = prefs.getUInt("boot", 0) + 1;  // tăng mỗi lần khởi động để server phân biệt seq
   prefs.putUInt("boot", bootId);
 }
@@ -307,11 +315,52 @@ int levelOf(float fill) {
   return fill >= cfg.fullPct ? 2 : fill >= cfg.warnPct ? 1 : 0;
 }
 
+// ---------- Check-in (phiên bản HUST) ----------
+// Server báo đã ghi nhận thu rác -> còi kêu 3 tiếng, vàng + xanh sáng, chờ bấm nút -> nháy 5 giây rồi camera chụp.
+CheckinState checkin = CHECKIN_OFF;
+uint32_t checkinAt = 0;
+int shownLevel = -1;           // màu đèn đang hiện; -1 = chưa có, nên lần sáng đầu tiên không bíp
+bool levelBeeping = false;
+uint32_t levelBeepAt = 0;
+uint32_t lidClosedAt = 0;      // lần cuối thấy nắp đóng, để nhịp nháy đầu tiên (tắt) bắt đầu ngay khi mở
+
 void updateLeds() {
+  if (checkin != CHECKIN_OFF) {
+    bool on = checkin == CHECKIN_READY || (millis() - checkinAt) / 250 % 2 == 0;
+    digitalWrite(PIN_LED_GREEN, on);
+    digitalWrite(PIN_LED_YELLOW, on);
+    digitalWrite(PIN_LED_RED, LOW);
+    return;
+  }
   int level = levelOf(lastOkFill);
+  if (level != shownLevel) {
+    if (cfg.levelBeep && shownLevel >= 0) {
+      levelBeeping = true;
+      levelBeepAt = millis();
+    }
+    shownLevel = level;
+  }
+  if (lidClosed()) lidClosedAt = millis();
+  else if ((millis() - lidClosedAt) / LID_BLINK_MS % 2 == 0) level = -1;
   digitalWrite(PIN_LED_GREEN, level == 0);
   digitalWrite(PIN_LED_YELLOW, level == 1);
   digitalWrite(PIN_LED_RED, level == 2);
+}
+
+void setCheckin(CheckinState state) {
+  checkin = state;
+  checkinAt = millis();
+  updateLeds();
+}
+
+// Còi (đổi màu đèn, check-in) và hết giờ check-in
+void runBuzzerAndCheckin() {
+  uint32_t t = millis() - checkinAt;
+  if (millis() - levelBeepAt >= LEVEL_BEEP_MS) levelBeeping = false;
+  bool beep = levelBeeping || (checkin == CHECKIN_READY && t < 1500 && t % 500 < 300);
+  digitalWrite(PIN_BUZZER, beep ? BUZZER_ON : !BUZZER_ON);
+  if (checkin != CHECKIN_OFF && t >= (checkin == CHECKIN_READY ? CHECKIN_WAIT_MS : CHECKIN_BLINK_MS)) setCheckin(CHECKIN_OFF);
+  else updateLeds();
 }
 
 void takeSample() {
@@ -378,10 +427,12 @@ void handleInbox() {
           chg < 1 || jump < 5 || conf < 1 || tol < 0) continue;
       cfg.emptyCm = empty; cfg.fullCm = full; cfg.warnPct = warn; cfg.fullPct = fullPct; cfg.periodS = period;
       cfg.sampleS = sample; cfg.changePct = chg; cfg.jumpPct = jump; cfg.confirmPct = conf; cfg.toleranceCm = tol;
+      cfg.levelBeep = doc["level_beep"] | cfg.levelBeep;
       prefs.putFloat("empty", empty); prefs.putFloat("full", full);
       prefs.putInt("warn", warn); prefs.putInt("fullp", fullPct); prefs.putInt("period", period);
       prefs.putInt("sample", sample); prefs.putFloat("chg", chg); prefs.putFloat("jump", jump);
       prefs.putFloat("conf", conf); prefs.putFloat("tol", tol);
+      prefs.putBool("lbeep", cfg.levelBeep);
       Serial.printf("Cau hinh moi: rong=%.1f day=%.1f nguong=%d/%d chu ky=%d s do moi %d s doi %.0f%% nhay %.0f%% xac nhan %.0f%% sai so %.1f cm\n",
                     empty, full, warn, fullPct, period, sample, chg, jump, conf, tol);
       updateLeds();
@@ -396,6 +447,8 @@ void handleInbox() {
         if (target != "empty" && target != "full") continue;
         float d = lidClosed() ? measureMedian() : NAN;
         publishReply("{\"cmd\":\"calibrate\",\"target\":\"" + target + "\",\"distance_cm\":" + fmt(d) + "}");
+      } else if (cmd == "checkin") {
+        setCheckin((doc["on"] | false) ? CHECKIN_READY : CHECKIN_OFF);
       }
     }
   }
@@ -415,6 +468,7 @@ void pollButton() {
     buttonStable = now;
     if (buttonStable == LOW) {
       enqueue(Record{COLLECTION, Q_OK, 0, 0, NAN, NAN});
+      if (checkin == CHECKIN_READY) setCheckin(CHECKIN_BLINK);
       Serial.println("Nut da thu gom duoc nhan");
     }
   }
@@ -429,6 +483,8 @@ void setup() {
   pinMode(PIN_LED_GREEN, OUTPUT);
   pinMode(PIN_LED_YELLOW, OUTPUT);
   pinMode(PIN_LED_RED, OUTPUT);
+  digitalWrite(PIN_BUZZER, !BUZZER_ON);  // đặt mức trước khi bật ngõ ra để còi không kêu lúc khởi động
+  pinMode(PIN_BUZZER, OUTPUT);
   delay(50);
   loadSettings();
 
@@ -447,6 +503,7 @@ void loop() {
   if (!lidClosed()) lidOpenedSinceSample = true;
   pollButton();
   handleInbox();
+  runBuzzerAndCheckin();
   if (lastSampleAt == 0 || millis() - lastSampleAt >= (uint32_t)cfg.sampleS * 1000) {
     lastSampleAt = millis();
     takeSample();

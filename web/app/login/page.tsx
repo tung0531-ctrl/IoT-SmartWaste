@@ -1,6 +1,6 @@
 'use client';
 import { type FormEvent, useState } from 'react';
-import { api, type User } from '@/lib/api';
+import { api, isManager, type User } from '@/lib/api';
 
 export default function LoginPage() {
   const [error, setError] = useState('');
@@ -14,9 +14,9 @@ export default function LoginPage() {
       const { token, user } = await api<{ token: string; user: User }>('/auth/login', {
         method: 'POST', json: { email: form.get('email'), password: form.get('password') },
       });
-      localStorage.setItem('token', token);
-      localStorage.setItem('user', JSON.stringify(user));
-      location.href = user.role === 'ADMIN' ? '/' : '/collector';
+      sessionStorage.setItem('token', token);
+      sessionStorage.setItem('user', JSON.stringify(user));
+      location.href = isManager(user.role) ? '/' : '/collector'; // vai trò quyết định phiên bản (bên ngoài / HUST)
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);

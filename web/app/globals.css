@@ -61,3 +61,6 @@ button.sort { background: none; border: none; padding: 0; font: inherit; color: 
 .picking .map, .picking .map .leaflet-interactive { cursor: crosshair; }
 .pin span { position: absolute; transform: translate(-50%, 14px); padding: 2px 8px; border-radius: 6px; background: #1c64c4; color: #fff; font-size: 12px; font-weight: 700; white-space: nowrap; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
 .stop-no span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff; color: #fff; font-size: 12px; font-weight: 700; box-shadow: 0 1px 3px rgba(0,0,0,.5); }
+.topbar.hust { background: #8f1d22; }
+.job { border: 2px solid #1c64c4; }
+.job .clock { font-size: 24px; font-variant-numeric: tabular-nums; }

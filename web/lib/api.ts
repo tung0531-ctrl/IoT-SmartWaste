@@ -11,6 +11,14 @@ export type Bin = {
   lid_open: boolean | null; last_quality: string | null; last_collected_at: string | null; last_collected_pct: number | null;
   connection: 'ONLINE' | 'OFFLINE' | 'UNKNOWN'; state: State; rate_pct_h: number | null; eta: number | null;
   open_alerts: string[];
+  site: 'PUBLIC' | 'HUST'; dump_name: string | null; dump_lat: number | null; dump_lng: number | null;
+  camera_url: string | null; job_taken: boolean; // camera_url chỉ có khi là quản trị
+};
+// Việc thu rác sinh viên đang nhận (phiên bản HUST)
+export type Job = {
+  id: number; bin_id: number; description: string; status: 'CLAIMED' | 'CHECKED_IN'; collected: boolean; walk_s: number;
+  has_checkin_photo: boolean; has_camera: boolean; capturing: boolean; source: 'REAL' | 'SIMULATED';
+  dump_name: string; dump_lat: number; dump_lng: number; remaining_ms: number;
 };
 export type Place = { lat: number; lng: number; label: string; binId?: number };
 export type RoutePlan = {
@@ -21,7 +29,13 @@ export type Alert = {
   id: number; bin_id: number; bin_code: string; bin_name: string; type: string; created_at: string;
   resolved_at: string | null; resolved_by_name: string | null; detail: string | null;
 };
-export type User = { id: number; name: string; role: 'ADMIN' | 'COLLECTOR' };
+export type User = { id: number; name: string; role: Role };
+export type Role = 'ADMIN' | 'COLLECTOR' | 'HUST_STAFF' | 'STUDENT';
+export const ROLE_LABEL: Record<Role, string> = {
+  ADMIN: 'Quản trị viên', COLLECTOR: 'Nhân viên vệ sinh môi trường', HUST_STAFF: 'Nhân viên HUST', STUDENT: 'Sinh viên HUST',
+};
+export const isManager = (role: Role) => role === 'ADMIN' || role === 'HUST_STAFF';
+export const isHust = (role: Role) => role === 'HUST_STAFF' || role === 'STUDENT';
 
 export const STATE_LABEL: Record<State, string> = {
   FULL: 'Đầy', WARN: 'Sắp đầy', NORMAL: 'Bình thường', UNKNOWN: 'Chưa có dữ liệu', OFFLINE: 'Mất kết nối',
@@ -33,13 +47,14 @@ export const METHOD_LABEL: Record<string, string> = {
   AUTO_DETECT: 'Tự phát hiện', BUTTON: 'Nút trên thùng', MANUAL: 'Xác nhận trên web',
 };
 
+// sessionStorage: mỗi tab một phiên riêng, nên nhiều tài khoản dùng cùng lúc trên một trình duyệt
 export const getUser = (): User | null => {
-  try { return JSON.parse(localStorage.getItem('user') ?? 'null'); } catch { return null; }
+  try { return JSON.parse(sessionStorage.getItem('user') ?? 'null'); } catch { return null; }
 };
 
 export function logout() {
-  localStorage.removeItem('token');
-  localStorage.removeItem('user');
+  sessionStorage.removeItem('token');
+  sessionStorage.removeItem('user');
   location.href = '/login';
 }
 
@@ -49,7 +64,7 @@ export async function api<T = any>(path: string, init: RequestInit & { json?: un
     ...rest,
     headers: {
       ...(json !== undefined ? { 'content-type': 'application/json' } : {}),
-      authorization: `Bearer ${localStorage.getItem('token') ?? ''}`,
+      authorization: `Bearer ${sessionStorage.getItem('token') ?? ''}`,
     },
     body: json !== undefined ? JSON.stringify(json) : rest.body,
   });
@@ -64,8 +79,9 @@ const listeners = new Set<Listener>();
 let socket: WebSocket | null = null;
 
 function connectSocket() {
-  const port = process.env.NEXT_PUBLIC_BACKEND_PORT ?? '4000';
-  socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.hostname}:${port}/ws`);
+  // HTTPS đi qua https.mjs, cùng địa chỉ với trang; HTTP nối thẳng backend
+  socket = new WebSocket(location.protocol === 'https:' ? `wss://${location.host}/ws`
+    : `ws://${location.hostname}:${process.env.NEXT_PUBLIC_BACKEND_PORT ?? '4000'}/ws`);
   socket.onmessage = (e) => {
     const msg = JSON.parse(e.data);
     listeners.forEach((l) => l(msg));
