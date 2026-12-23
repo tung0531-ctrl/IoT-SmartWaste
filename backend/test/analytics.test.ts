@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { binState, etaToFull, fillRatePerHour, isCollectionDrop, priorityOrder, routeOrder } from '../src/analytics.ts';
+import { binState, etaToFull, fillRatePerHour, classifyDrop, priorityOrder, routeOrder } from '../src/analytics.ts';
 
 const HOUR = 3_600_000;
 
@@ -29,9 +29,12 @@ test('trạng thái thùng theo ngưỡng 70/85 và offline', () => {
   assert.equal(binState(null, 70, 85, 'UNKNOWN'), 'UNKNOWN');
 });
 
-test('thu gom khi mức đầy giảm từ 30%', () => {
-  assert.equal(isCollectionDrop(80, 50), true);
-  assert.equal(isCollectionDrop(80, 51), false);
+test('giảm từ 30% là thu gom, giảm 5–30% là bất thường, dưới 5% là nhiễu', () => {
+  assert.equal(classifyDrop(80, 50, 30, 5), 'COLLECTION');
+  assert.equal(classifyDrop(80, 51, 30, 5), 'DROP');
+  assert.equal(classifyDrop(80, 75, 30, 5), 'DROP');
+  assert.equal(classifyDrop(80, 76, 30, 5), null);
+  assert.equal(classifyDrop(50, 60, 30, 5), null);
 });
 
 test('thùng đầy và sắp đầy luôn đứng đầu danh sách ưu tiên (F8)', () => {

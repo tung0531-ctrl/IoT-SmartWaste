@@ -3,13 +3,16 @@
 export type Point = { t: number; fill: number }; // t: mili giây
 export type BinState = 'FULL' | 'WARN' | 'NORMAL' | 'UNKNOWN' | 'OFFLINE';
 
-export const COLLECTION_DROP_PCT = 30;
 export const COLLECTION_MERGE_MS = 10 * 60_000; // các ghi nhận thu gom trong 10 phút được gộp làm một
 
 // Quá 2 chu kỳ gửi không có tin thì coi là offline (bộ kiểm tra chạy mỗi 5 s nên trừ 5 s)
 export const offlineAfterMs = (periodS: number) => 2 * periodS * 1000 - 5000;
 
-export const isCollectionDrop = (before: number, after: number) => before - after >= COLLECTION_DROP_PCT;
+// Mức đầy giảm: từ dropPct trở lên là một lần thu gom; từ minPct tới dưới dropPct là giảm bất thường (rác không tự vơi)
+export function classifyDrop(before: number, after: number, dropPct: number, minPct: number): 'COLLECTION' | 'DROP' | null {
+  const drop = before - after;
+  return drop >= dropPct ? 'COLLECTION' : drop >= minPct ? 'DROP' : null;
+}
 
 // Tốc độ đầy (%/giờ) bằng hồi quy tuyến tính; cần >= 3 điểm trải >= 10 phút
 export function fillRatePerHour(points: Point[]): number | null {

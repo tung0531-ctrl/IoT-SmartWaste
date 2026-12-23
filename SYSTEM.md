@@ -10,7 +10,7 @@ Cập nhật lần cuối: 22/12/2026.
 ## 1. Mục tiêu và phạm vi
 
 - **Bài toán:** đo mức đầy thùng rác bằng cảm biến siêu âm, cảnh báo khi sắp đầy/đầy, lưu lịch sử và gợi ý thùng nào cần thu trước (báo cáo bài 2, nhóm 16, mã lớp 172929).
-- **Quy mô mô hình:** 1 thùng thật (ESP32) + nhiều thùng mô phỏng (Python), trong một mạng LAN Wi-Fi.
+- **Quy mô mô hình:** 1 thùng thật (ESP32) + nhiều thùng mô phỏng (bộ mô phỏng trong backend, hoặc script Python), trong một mạng LAN Wi-Fi.
 - **Người dùng:** quản trị (ADMIN) quản lý thùng, ngưỡng, tài khoản, xem thống kê; nhân viên thu gom (COLLECTOR) xem thùng cần thu trên điện thoại và xác nhận đã thu.
 - **Ngoài phạm vi** (theo báo cáo): pin dài hạn, mạng truyền xa (LoRa/NB-IoT), phân loại rác, tối ưu lộ trình xe.
 
@@ -21,15 +21,16 @@ Cập nhật lần cuối: 22/12/2026.
 ```
 [Thùng thật] ESP32 + HC-SR04 ─┐                                       ┌─> PostgreSQL
                               ├─ Wi-Fi, MQTT ─> Mosquitto ─> Backend ─┤
-[Thùng mô phỏng] Python ──────┘    (QoS 1, LWT)   (Node.js)           └─ REST + WebSocket ─> Web Next.js
+[Thùng mô phỏng] sim.ts ──────┘    (QoS 1, LWT)   (Node.js)           └─ REST + WebSocket ─> Web Next.js
                                                                                               (laptop, điện thoại)
 Chiều ngược lại: Backend ─> Mosquitto ─> thùng: cấu hình (retained) và lệnh
+Thùng mô phỏng do bộ mô phỏng trong backend gửi qua MQTT bằng tài khoản backend (script Python chỉ dùng để thử riêng)
 ```
 
 | Lớp | Công nghệ | Thư mục | Cổng |
 |---|---|---|---|
 | Thiết bị | ESP32 DevKit V1 (WROOM-32), Arduino core ESP32 4.0.0, ArduinoJson 7, esp-mqtt có sẵn trong core | `firmware/smart_waste/` | – |
-| Mô phỏng | Python 3.13, paho-mqtt 2.x | `simulator/` | – |
+| Mô phỏng | Chạy sẵn trong backend (`backend/src/sim.ts`); script Python 3.13 + paho-mqtt 2.x (`simulator/`) để thử tài khoản MQTT riêng, mất kết nối, lỗi cảm biến | `backend/src/sim.ts`, `simulator/` | – |
 | Truyền thông | Mosquitto 2.1.4, tài khoản + ACL theo thùng | `broker/` | 1883 |
 | Backend | Node.js 26 (chạy thẳng TypeScript), Express 5, mqtt.js 5 (MQTT 5), pg, ws, zod, jsonwebtoken | `backend/` | 4000 (`/api`, `/ws`) |
 | CSDL | PostgreSQL 17 | – | 5432 |
@@ -65,7 +66,7 @@ Báo cáo gốc ghi TRIG = GPIO5; đã đổi sang GPIO23 vì GPIO5 là chân kh
 
 ### 3.3 Hiệu chuẩn
 - `height_cm` (H_rỗng): khoảng cách cảm biến → đáy khi thùng rỗng.
-- `full_dist_cm` (H_đầy): khoảng cách cảm biến → vạch "đầy". Nên ≥ 5 cm (HC-SR04 mù dưới 2 cm).
+- `full_dist_cm` (H_đầy): khoảng cách cảm biến → vạch "đầy". Mặc định 2 cm (HC-SR04 mù dưới khoảng 2 cm, nên mức sát 100% đo kém chính xác).
 - Ràng buộc: `height_cm > full_dist_cm + 2`.
 - Đo bằng nút **Đo mốc rỗng / Đo mốc đầy** trên trang Quản trị (lệnh `calibrate`), hoặc nhập tay.
 
@@ -77,19 +78,20 @@ Báo cáo gốc ghi TRIG = GPIO5; đã đổi sang GPIO23 vì GPIO5 là chân kh
 - Đã có cấu hình: `WiFi.begin()` **không chờ**; mất Wi-Fi vẫn đo. Không tự mở lại trang cài đặt khi mất mạng.
 - `boot_id` tăng 1 mỗi lần khởi động (lưu flash); `seq` đếm lại từ 1 mỗi lần khởi động.
 
-### 4.2 Đo và kiểm tra chất lượng (mỗi 10 s)
+### 4.2 Đo và kiểm tra chất lượng (mỗi `sample_s`, mặc định 10 s)
+Các con số dưới đây là giá trị mặc định; tất cả là cột của bảng `bins`, sửa trên trang Quản trị và được đẩy xuống ESP32 qua `config` (tên cột trong ngoặc).
 1. Nắp mở → không đo, bản ghi `lid_open = true`, `quality = SUSPECT`, `fill_pct = null`.
 2. Nắp đóng → 5 lần đo cách nhau 60 ms, bỏ giá trị ngoài 2–400 cm, cần ≥ 3 giá trị hợp lệ, lấy trung vị.
-3. Gán `SUSPECT` khi: không đủ giá trị (timeout), hoặc ngoài khoảng hiệu chuẩn ±3 cm.
+3. Gán `SUSPECT` khi: không đủ giá trị (timeout), hoặc gần hơn H_đầy quá `tolerance_cm` (mặc định 5 cm; với vạch đầy 2 cm thì gần như không bao giờ xảy ra, firmware vẫn bỏ số đo dưới 2 cm như timeout). Xa hơn H_rỗng (sóng dội vòng thành thùng) vẫn là `OK`, kẹp về 0%.
 4. `fill = (H_rỗng − d) / (H_rỗng − H_đầy) × 100`, kẹp 0–100.
-5. **Nhảy đột ngột** (lệch ≥ 30% so với mẫu OK trước):
+5. **Nhảy đột ngột** (lệch ≥ 30% so với mẫu OK trước, `jump_pct`):
    - Nắp có mở kể từ lần đo trước (đổ rác / thu gom) → chấp nhận `OK` ngay.
-   - Nắp không mở → `SUSPECT`; mẫu kế tiếp lệch < 5% so với mẫu nhảy thì chấp nhận `OK`.
+   - Nắp không mở → `SUSPECT`; mẫu kế tiếp lệch < 5% (`confirm_pct`) so với mẫu nhảy thì chấp nhận `OK`.
 
    Quy tắc này giải quyết mâu thuẫn trong báo cáo giữa "mẫu nhảy bị SUSPECT" và "giảm ≥ 30% là thu gom".
 
 ### 4.3 Khi nào gửi
-Đưa vào hàng đợi nếu: đến chu kỳ `period_s` (mặc định 60 s), **hoặc** mẫu OK đổi ≥ 5% so với lần gửi trước, **hoặc** đổi mức (dưới ngưỡng / sắp đầy / đầy), **hoặc** chất lượng đổi (OK / SUSPECT / nắp mở). Nút "đã thu" tạo bản ghi `COLLECTION`.
+Đưa vào hàng đợi nếu: đến chu kỳ `period_s` (mặc định 60 s), **hoặc** mẫu OK đổi ≥ 5% (`change_pct`) so với lần gửi trước, **hoặc** đổi mức (dưới ngưỡng / sắp đầy / đầy), **hoặc** chất lượng đổi (OK / SUSPECT / nắp mở). Nút "đã thu" tạo bản ghi `COLLECTION`.
 
 ### 4.4 Hàng đợi và gửi bù
 - Hàng đợi vòng trong RAM, 200 bản ghi (≈ 3 giờ ở chu kỳ 60 s); đầy thì bỏ bản cũ nhất.
@@ -109,7 +111,7 @@ Tài khoản MQTT của thùng = **mã thùng** (`code`, khớp `^[A-Za-z0-9_-]{
 | `smartwaste/bins/{code}/telemetry` | thùng → server | 1 / không | JSON mẫu đo (dưới đây) |
 | `smartwaste/bins/{code}/event` | thùng → server | 1 / không | `{"boot_id","seq","age_ms","type":"COLLECTION"}` |
 | `smartwaste/bins/{code}/status` | thùng → server | 1 / **có** | `online` khi kết nối; `offline` là LWT |
-| `smartwaste/bins/{code}/config` | server → thùng | 1 / **có** | `{"empty_cm","full_cm","warn_pct","full_pct","period_s"}` |
+| `smartwaste/bins/{code}/config` | server → thùng | 1 / **có** | `{"empty_cm","full_cm","warn_pct","full_pct","period_s","sample_s","change_pct","jump_pct","confirm_pct","tolerance_cm"}`. Thiếu khoá thì giữ giá trị cũ; cả bản tin bị bỏ nếu vô lý (rỗng ≤ đầy + 2, ngưỡng ngược, `sample_s` > `period_s`) |
 | `smartwaste/bins/{code}/cmd` | server → thùng | 1 / không | `{"cmd":"ping"}`, `{"cmd":"calibrate","target":"empty"\|"full"}`, `{"cmd":"collected"}` (chỉ thùng mô phỏng dùng) |
 | `smartwaste/bins/{code}/reply` | thùng → server | 1 / không | `ping`: `boot_id, uptime_s, rssi, fill_pct, queue, lid_open`; `calibrate`: `target, distance_cm` (null nếu không đo được) |
 
@@ -132,9 +134,9 @@ Mẫu telemetry (thùng thật và mô phỏng **cùng định dạng**):
 
 **ACL** ([broker/acl](broker/acl)): thùng chỉ ghi `telemetry, event, status, reply` và chỉ đọc `config, cmd` của **chính mình** (`pattern ... %u`). `backend` đọc/ghi `smartwaste/#`.
 
-**Backend** kết nối MQTT 5, client id `smartwaste-backend`, `clean: false`, phiên giữ 7 ngày; chỉ gửi PUBACK **sau khi ghi CSDL xong** (`customHandleAcks`), xử lý tuần tự, lỗi CSDL thì thử lại mỗi 2 s. Bản tin sai định dạng hoặc thùng chưa đăng ký/đã ẩn → bỏ qua, ghi log.
+**Backend** kết nối MQTT 5, client id `smartwaste-backend`, `clean: false`, phiên giữ 7 ngày; chỉ gửi PUBACK **sau khi ghi CSDL xong** (`customHandleAcks`), xử lý tuần tự, lỗi CSDL thì thử lại mỗi 2 s. Bản tin sai định dạng hoặc thùng chưa đăng ký/đã ẩn/đã xoá → bỏ qua, ghi log.
 
-**Đổi định dạng bản tin** thì phải sửa cùng lúc: firmware (`recordJson`), `simulator.py`, schema zod trong `backend/src/mqtt.ts`, bảng trên.
+**Đổi định dạng bản tin** thì phải sửa cùng lúc: firmware (`recordJson`), `simulator.py`, `backend/src/sim.ts`, schema zod trong `backend/src/mqtt.ts`, bảng trên.
 
 ## 6. Cơ sở dữ liệu
 
@@ -143,23 +145,24 @@ Lược đồ trong [backend/src/schema.sql](backend/src/schema.sql), backend t�
 | Bảng | Cột chính | Ràng buộc |
 |---|---|---|
 | `areas` | `name, description, center_lat, center_lng` | |
-| `bins` | `code, name, area_id, lat, lng, height_cm, full_dist_cm, warn_pct, full_pct, period_s, source (REAL/SIMULATED), status (ACTIVE/HIDDEN), image_url` | `code` UNIQUE; `height_cm > full_dist_cm + 2`; `warn_pct < full_pct` |
+| `bins` | `code, name, area_id, lat, lng, height_cm, full_dist_cm, warn_pct, full_pct, period_s, sample_s, change_pct, jump_pct, confirm_pct, tolerance_cm, drop_pct, source (REAL/SIMULATED), status (ACTIVE/HIDDEN/DELETED), deleted_at` (cột `image_url` cũ còn nhưng không dùng) | `code` UNIQUE trên mọi thùng, kể cả đã xoá (mã đã xoá không được dùng lại); `height_cm > full_dist_cm + 2`; `warn_pct < full_pct`; API thêm `sample_s ≤ period_s`. Cột tham số đo thêm bằng `ALTER TABLE … ADD COLUMN IF NOT EXISTS` |
 | `users` | `name, email, password_hash (scrypt), role (ADMIN/COLLECTOR)` | `email` UNIQUE |
 | `telemetry` | `bin_id, boot_id, seq, measured_at, received_at, distance_cm, fill_pct, lid_open, rssi, battery_v, quality` | **UNIQUE(bin_id, boot_id, seq)** |
 | `collection_events` | `bin_id, user_id, collected_at, fill_before, fill_after, method (AUTO_DETECT/BUTTON/MANUAL)` | |
-| `alerts` | `bin_id, type (WARN/FULL/OFFLINE/SENSOR_FAULT), created_at, resolved_at, resolved_by` | Một cảnh báo **đang mở** cho mỗi (thùng, loại) |
+| `alerts` | `bin_id, type (WARN/FULL/OFFLINE/SENSOR_FAULT/DROP), detail (số liệu gây cảnh báo), created_at, resolved_at, resolved_by` | Một cảnh báo **đang mở** cho mỗi (thùng, loại) |
 
-Khác báo cáo: thêm `bins.period_s`, `bins.image_url`; ẩn thùng thay vì xoá (giữ lịch sử).
+Khác báo cáo: thêm `bins.period_s` và các tham số đo; không dùng ảnh minh hoạ; ẩn thùng và xoá mềm (giữ lịch sử, khôi phục được).
 
 ## 7. Quy tắc nghiệp vụ (backend)
 
 | Quy tắc | Giá trị | Ở đâu |
 |---|---|---|
 | Mức đầy hiện tại | Mẫu `OK`, nắp đóng, mới nhất theo `measured_at`. Sau thu gom mà chưa có mẫu mới → hiển thị 0% (`awaiting_reading`) | `state.ts` |
-| Sắp đầy / đầy | `warn_pct` (70) / `full_pct` (85), từng thùng đổi được. Đầy thì đóng cảnh báo sắp đầy | `evaluateAlerts` |
+| Sắp đầy / đầy | `warn_pct` (mặc định 30) / `full_pct` (mặc định 80), từng thùng đổi được; BIN-01 dùng 30 / 70. Đầy thì đóng cảnh báo sắp đầy | `evaluateAlerts` |
 | Lỗi cảm biến | 3 mẫu gần nhất (nắp đóng) đều SUSPECT → mở; mẫu OK → đóng | `evaluateAlerts` |
 | Mất kết nối | LWT `offline` (≈ 45 s, keepalive 30 s), **hoặc** im lặng quá `2 × period_s − 5 s` (bộ kiểm tra chạy mỗi 5 s). Có tin mới → đóng | `connection`, `index.ts` |
-| Tự phát hiện thu gom | Mẫu OK giảm ≥ 30% so với mẫu OK trước (theo `measured_at`) | `mqtt.ts` |
+| Tự phát hiện thu gom | Mẫu OK giảm ≥ `drop_pct` (mặc định 30%) so với mẫu OK trước (theo `measured_at`) | `mqtt.ts` |
+| Giảm bất thường (`DROP`) | Mẫu OK giảm từ `change_pct` (mặc định 5%) tới dưới `drop_pct` so với mẫu OK trước: rác không tự vơi nên mở cảnh báo. Đóng khi bấm "Đã xử lý" hoặc có lần thu gom mới | `mqtt.ts`, `classifyDrop` |
 | Gộp thu gom | Ghi nhận (tự phát hiện / nút / web) trong ±10 phút của một lần đã có → không tạo mới | `recordCollection` |
 | Thu gom xong | Đóng cảnh báo sắp đầy/đầy | `recordCollection` |
 | Tốc độ đầy | Hồi quy tuyến tính trên mẫu OK từ max(lần thu gom gần nhất, 24 giờ trước); cần ≥ 3 điểm trải ≥ 10 phút | `analytics.ts` |
@@ -183,8 +186,11 @@ Mọi hằng số nghiệp vụ nằm ở đầu `backend/src/analytics.ts` và 
 | `GET /bins/:id` | đăng nhập | Tổng hợp một thùng |
 | `GET /bins/:id/history?hours=24` (1–720) | đăng nhập | Mẫu đo + lần thu gom |
 | `POST /bins`, `PUT /bins/:id` | ADMIN | Tạo / sửa (không đổi được `code`); đẩy lại `config` retained |
-| `DELETE /bins/:id` | ADMIN | Ẩn thùng |
-| `POST /bins/:id/collections` | đăng nhập | Xác nhận thu gom (MANUAL); thùng mô phỏng nhận `cmd: collected` |
+| `POST /bins/:id/visibility` `{hidden}` | ADMIN | Ẩn / hiện lại thùng (ẩn: không lên dashboard, bỏ qua dữ liệu) |
+| `DELETE /bins/:id` | ADMIN | Xoá mềm: `status = DELETED`, đóng cảnh báo đang mở, xoá cấu hình retained; biến mất khỏi mọi trang, thống kê, CSV |
+| `GET /bins/deleted` | ADMIN | Danh sách thùng đã xoá |
+| `POST /bins/:id/restore` | ADMIN | Khôi phục thùng đã xoá về `ACTIVE`, giữ nguyên mã (mã không thể bị thùng khác chiếm vì luôn duy nhất) |
+| `POST /bins/:id/collections` | đăng nhập | Xác nhận thu gom (MANUAL); thùng mô phỏng về gần 0% (`simCollected`, và `cmd: collected` cho script Python) |
 | `POST /bins/:id/command` | ADMIN | `{cmd: "ping"}` hoặc `{cmd: "calibrate", target}`; phản hồi về qua WebSocket |
 | `GET /priority?lat=&lng=` | đăng nhập | `{items: danh sách ưu tiên, route: thứ tự đi}` |
 | `GET /areas`; `POST /areas`, `PUT /areas/:id` | đăng nhập; ADMIN | Khu vực |
@@ -200,10 +206,10 @@ Mọi hằng số nghiệp vụ nằm ở đầu `backend/src/analytics.ts` và 
 | Trang | Ai dùng | Nội dung |
 |---|---|---|
 | `/login` | mọi người | Đăng nhập; ADMIN vào `/`, COLLECTOR vào `/collector` |
-| `/` | ADMIN | Chỉ số tổng, bản đồ (OpenStreetMap, cần Internet cho nền), cảnh báo đang mở, danh sách ưu tiên, thống kê, xuất CSV |
-| `/bins/[id]` | đăng nhập | Ảnh, vị trí, mức đầy, tốc độ, dự kiến đầy, lần thu gom gần nhất, biểu đồ 6 giờ / 24 giờ / 7 ngày, nút xác nhận thu gom |
-| `/collector` | đăng nhập | Thùng cần thu theo thứ tự đi, nút "Đã thu", chỉ đường Google Maps |
-| `/admin` | ADMIN | Thêm/sửa/ẩn thùng, khu vực, tài khoản; ping và hiệu chuẩn thùng thật |
+| `/` | ADMIN | Chỉ số tổng (đang theo dõi, bình thường, đầy, sắp đầy, mất kết nối, số cảnh báo mở), bản đồ (OpenStreetMap, cần Internet cho nền), "Danh sách thu gom" và "Theo khu vực" có thanh cuộn riêng và bấm tiêu đề cột để sắp tăng/giảm, thống kê, xuất CSV; cuối trang mục "Bất thường" (cảm biến nghi ngờ, giảm bất thường, mất kết nối) kèm nguyên nhân và số liệu đo (`alerts.detail`), có nút "Đã xử lý"; Danh sách thu gom có cột "Lần thu gần nhất" (bao lâu trước, thu bao nhiêu %) |
+| `/bins/[id]` | đăng nhập | Vị trí, mức đầy, tốc độ, dự kiến đầy, lần thu gom gần nhất, biểu đồ 6 giờ / 24 giờ / 7 ngày, nút xác nhận thu gom |
+| `/collector` | ADMIN và COLLECTOR | Bản đồ màu theo trạng thái; danh sách mọi thùng không ẩn, lọc theo khu vực (bản đồ cũng chỉ hiện và căn theo khu vực đang lọc), sắp theo ưu tiên hoặc mức đầy tăng/giảm, 10 thùng mỗi trang. Xác nhận đã thu ở trang chi tiết thùng |
+| `/admin` | ADMIN | Một form thùng chia 3 nhóm (thông tin thùng, hiệu chuẩn và ngưỡng, thông số đo và gửi); khu vực chọn hoặc gõ tên mới ngay trong form (`area_name`, tự tạo nếu chưa có, không phân biệt hoa thường); ẩn/hiện lại/xoá mềm/khôi phục thùng; tài khoản; ping và hiệu chuẩn thùng thật |
 
 Token lưu trong `localStorage`. Trang tự làm mới khi có WebSocket, dự phòng 30 s/lần.
 
@@ -220,20 +226,20 @@ Token lưu trong `localStorage`. Trang tự làm mới khi có WebSocket, dự p
 
 Web: `BACKEND_URL` (chuyển tiếp `/api`), `NEXT_PUBLIC_BACKEND_PORT` (cổng WebSocket, áp dụng lúc build).
 
-**Thứ tự chạy:** PostgreSQL → `broker/start.ps1` → `backend: npm start` → `web: npm start` → nạp/cắm ESP32 → `simulator`.
-**Thêm một thùng:** (1) `broker/add-user.ps1 <code> <mk>` rồi khởi động lại broker; (2) khai báo thùng trên `/admin` với đúng `code`; (3) thùng thật: nhập `code` và mật khẩu ở trang cài đặt Wi-Fi; thùng mô phỏng: thêm vào `--bins`.
+**Thứ tự chạy:** PostgreSQL → `broker/start.ps1` → `backend: npm start` → `web: npm start` → nạp/cắm ESP32. Thùng mô phỏng chạy cùng backend (`SIMULATOR=off` để tắt). Lệnh bật/tắt từng phần: `danh-sach-cu-phap.md`.
+**Thêm một thùng:** (1) `broker/add-user.ps1 <code> <mk>` rồi khởi động lại broker; (2) khai báo thùng trên `/admin` với đúng `code`; (3) thùng thật: nhập `code` và mật khẩu ở trang cài đặt Wi-Fi; thùng mô phỏng: chỉ cần khai báo trên `/admin` với nguồn **Mô phỏng**, backend tự sinh dữ liệu (không cần tài khoản MQTT).
 **Secret:** mọi mật khẩu và khoá của hạ tầng (PostgreSQL, tài khoản MQTT, quản trị web, `JWT_SECRET`, Wi-Fi cài đặt ESP32) được ghi tập trung ở `SECRETS.local.md`, chỉ lưu trên máy chạy hệ thống. Thêm hoặc đổi secret thì cập nhật file này cùng lúc với nơi dùng nó. Không chép giá trị secret vào tài liệu này, báo cáo hay tin nhắn.
 
 **Không commit:** `SECRETS.local.md`, `backend/.env`, `broker/passwd`, `broker/data/` (đã có `.gitignore`).
 
-## 11. Hiện trạng kiểm thử (22/12/2026)
+## 11. Hiện trạng kiểm thử (23/12/2026)
 
 | Phần | Đã kiểm tra | Chưa kiểm tra |
 |---|---|---|
-| Firmware | Biên dịch (86% flash, 16% RAM). **Đã nạp lên ESP32 thật trên breadboard (22/12/2026):** trang cài đặt Wi-Fi, kết nối Wi-Fi 2.4 GHz + MQTT, gửi dữ liệu vào PostgreSQL, reed switch (nắp mở → `q=2`), HC-SR04 đo được, mẫu ngoài khoảng hiệu chuẩn → SUSPECT | Chưa gắn lên thùng, chưa hiệu chuẩn, chưa đo sai số N1; nút "đã thu" và LED chưa kiểm tra riêng |
-| Backend | `npm test` 7/7 (phân tích); chạy thử với Mosquitto 2.1.4 + PostgreSQL nhúng (PGlite): chống trùng, ACL, 4 loại cảnh báo, tự phát hiện + gộp thu gom, lệnh ping/hiệu chuẩn, phân quyền, CSV. PostgreSQL 17.12 thật: tạo bảng, tài khoản quản trị, kết nối broker đạt | Chạy dữ liệu thật trên PostgreSQL 17 |
-| Web | `next build` thành công; xem trực tiếp với simulator: cập nhật tự động, đổi trạng thái, trang nhân viên | Trên điện thoại thật |
-| Hệ thống | – | N2 (độ trễ p95), N3 (mất Wi-Fi 5 phút), N5 (10 thùng), N6 (168 giờ) |
+| Firmware | Biên dịch (86% flash, 16% RAM). **Đã nạp lên ESP32 thật trên breadboard (22/12/2026):** trang cài đặt Wi-Fi, kết nối Wi-Fi 2.4 GHz + MQTT, gửi dữ liệu vào PostgreSQL, reed switch (nắp mở → `q=2`), HC-SR04 đo được. **Gắn lên thùng thật (23/12/2026):** hiệu chuẩn 31,3 / 5 cm, ngưỡng 30 / 70%, nút "đã thu" ghi nhận BUTTON, LED xanh và đỏ sáng đúng ; firmware đọc tham số đo từ server đã nạp lên ESP32 và nhận cấu hình đúng | LED vàng chưa sáng (lỗi dây hoặc LED); chưa đo sai số N1 |
+| Backend | `npm test` 9/9 (phân tích, phân loại giảm, bộ mô phỏng); chạy thử với Mosquitto 2.1.4 + PGlite: chống trùng, ACL, cảnh báo, tự phát hiện + gộp thu gom, ping/hiệu chuẩn, phân quyền, CSV. **PostgreSQL 17.12 thật (23/12/2026):** BIN-01 + 25 thùng mô phỏng chạy liên tục; ẩn/hiện lại/xoá mềm/khôi phục, mã không trùng, khu vực gõ tên, cảnh báo giảm bất thường kèm số liệu đạt | Số liệu chi tiết cho cảm biến bất thường và mất kết nối chưa gặp trường hợp thật |
+| Web | `next build` thành công; xem trực tiếp: Tổng quan (sắp xếp cột, lần thu gần nhất, mục Bất thường), Thu gom (lọc khu vực, bản đồ theo lọc, sắp mức đầy, phân trang), Quản trị (form 3 nhóm, xoá mềm/khôi phục) | Trên điện thoại thật |
+| Hệ thống | N5: 26 thùng (1 thật + 25 mô phỏng) chạy đồng thời | N2 (độ trễ p95), N3 (mất Wi-Fi 5 phút), N6 (168 giờ) |
 
 ## 12. Nhật ký quyết định
 
@@ -250,13 +256,27 @@ Web: `BACKEND_URL` (chuyển tiếp `/api`), `NEXT_PUBLIC_BACKEND_PORT` (cổng 
 | 22/12/2026 | Hàng đợi ESP32 trong RAM (200 bản ghi) | Đủ yêu cầu N3; mất điện thì mất phần chưa gửi |
 | 22/12/2026 | Chưa bật TLS/HTTPS | Chỉ chạy LAN; ESP32 không có đồng hồ để kiểm chứng chứng chỉ. Bật trước khi ra ngoài lab |
 | 22/12/2026 | Cài PostgreSQL 17.12 (dịch vụ `postgresql-x64-17`), CSDL `smartwaste`; secret tập trung trong `SECRETS.local.md` | Người dùng yêu cầu một file tổng hợp secret |
+| 23/12/2026 | BIN-01 (thùng cao ~31 cm): rỗng 31,3 cm, đầy 5 cm; xanh < 30% ≤ vàng < 70% ≤ đỏ | Người dùng chốt ngưỡng theo thùng thật; đặt qua cấu hình thùng, không sửa code |
+| 23/12/2026 | Số đo xa hơn mốc rỗng tính là 0% (`OK`), không còn `SUSPECT` | Thùng thật đo dư 1–3 cm khi rỗng do sóng dội vòng; mẫu bị bỏ làm đèn và web kẹt ở mức cũ. Mẫu lạ khi thùng còn rác đã có quy tắc nhảy đột ngột chặn |
+| 23/12/2026 | Tham số đo (`sample_s`, `change_pct`, `jump_pct`, `confirm_pct`, `tolerance_cm`, `drop_pct`) chuyển từ hằng số trong code thành cột của `bins`, sửa trên trang Quản trị | Người dùng muốn chỉnh theo từng thùng không phải nạp lại firmware. Sai số mặc định 2 cm theo chỉnh của người dùng |
+| 23/12/2026 | Thêm xoá mềm thùng (`DELETED` + `deleted_at`) và nút hiện lại; mã thùng duy nhất trên mọi thùng, kể cả đã xoá | Người dùng cần xoá thùng mô phỏng sau khi thử mà vẫn giữ lịch sử. Không cho dùng lại mã đã xoá để khôi phục luôn đơn giản, không phải đổi mã thùng khác |
+| 23/12/2026 | Danh sách thùng sắp theo mã; Tổng quan thêm ô "Bình thường"; trang Thu gom có bản đồ và danh sách mọi thùng cho cả ADMIN và COLLECTOR | Người dùng chọn |
+| 23/12/2026 | Bỏ khung "Khu vực" riêng trên Quản trị; khu vực nhập trong form thùng. Mô tả và tọa độ tâm khu vực không còn trên giao diện (cột và API `/areas` vẫn giữ) | Người dùng muốn một nút "Thêm" và thông tin thùng nằm cùng nhau; mô tả, tọa độ tâm không được dùng ở đâu |
+| 23/12/2026 | Bộ mô phỏng chạy sẵn trong backend cho mọi thùng `SIMULATED` đang dùng: mức đầy (theo giờ trong ngày, x`SIM_SPEED`), khoảng cách theo mốc thùng, mở nắp bỏ rác, mẫu lỗi 1%, RSSI, pin, tự thu gom khi đầy (một nửa có bấm nút), theo `sample_s`/`period_s`/`change_pct` của thùng. Gửi qua MQTT bằng tài khoản backend nên đi đúng đường xử lý. `SIMULATOR=off` để tắt | Người dùng muốn thùng mô phỏng tự chạy dữ liệu mọi thuộc tính, không phải chạy script và tạo tài khoản MQTT. Không chạy cùng lúc với script Python cho cùng mã thùng |
+| 23/12/2026 | Bỏ trường ảnh minh hoạ (URL) khỏi form, trang chi tiết và API; cột `image_url` giữ trong CSDL để không mất dữ liệu cũ | Người dùng không cần |
+| 23/12/2026 | Ngưỡng mặc định đổi thành **30 / 80 %** (CSDL `DEFAULT`, form Quản trị, firmware khi chưa nhận cấu hình, script Python); áp cho cả 25 thùng mô phỏng | Người dùng chốt. BIN-01 giữ 30 / 70 |
+| 23/12/2026 | Mặc định vạch đầy 2 cm, sai số cho phép 5 cm; áp cho 25 thùng mô phỏng. Bộ mô phỏng chờ MQTT kết nối mới đo và tiếp tục từ mức đầy cuối cùng trong CSDL | Người dùng chốt. Sửa lỗi mất bản tin đầu và "thu gom" giả mỗi lần khởi động lại backend |
+| 23/12/2026 | Tổng quan bỏ khung cảnh báo đang mở (giữ ô đếm), đổi tên "Danh sách thu gom", bảng cuộn riêng + sắp theo cột; trang Thu gom bỏ "Cần thu gom", thêm lọc khu vực, sắp mức đầy, phân trang | Người dùng yêu cầu |
+| 23/12/2026 | Thêm cảnh báo `DROP` (giảm 5–30%), mục "Bất thường" cuối Tổng quan, bản đồ trang Thu gom theo bộ lọc. Mô phỏng thêm thu gom khi sắp đầy và đôi khi giảm 8–23% | Người dùng: giảm ≥ 30% là thu gom, giảm ít hơn là cảnh báo |
+| 23/12/2026 | Cột `alerts.detail`: giảm bất thường ghi mức trước → sau, mức giảm, khoảng cách; cảm biến nghi ngờ ghi 3 số đo; mất kết nối ghi giờ tin cuối hoặc LWT. API `/bins` trả `last_collected_pct` (mức trước thu − mức sau thu, thiếu mức sau thì lấy mẫu OK đầu tiên sau lúc thu). Mô phỏng khởi động lại sau một lần thu chưa kịp đo thì bắt đầu từ gần 0% | Người dùng muốn rõ nguyên nhân bất thường và lượng rác mỗi lần thu |
 
 ## 13. Việc còn mở
 
 - [x] Cài PostgreSQL 17, tạo CSDL `smartwaste`, backend đã kết nối thành công (22/12/2026).
 - [ ] Đổi mật khẩu `postgres` (đang là mật khẩu yếu) nếu máy dùng chung.
 - [x] Lắp mạch trên breadboard, nạp firmware, kết nối toàn hệ thống (22/12/2026).
-- [ ] Gắn lên thùng thật, hiệu chuẩn, đo sai số N1 (5 mức × 10 lần).
+- [x] Gắn lên thùng thật, đặt mốc rỗng 31,3 cm / đầy 5 cm (23/12/2026).
+- [ ] Đo sai số N1 (5 mức × 10 lần).
 - [ ] `boot_id` lưu trong NVS nên bị đếm lại khi xoá cấu hình (esptool erase NVS); mẫu mới có thể trùng (boot_id, seq) với mẫu cũ và bị bỏ qua. Cân nhắc dùng số ngẫu nhiên.
 - [ ] Đo N2–N6 và ghi số liệu vào báo cáo.
 - [ ] Cập nhật báo cáo bài 2 theo các quyết định ở mục 12 (bảng chân, điện trở, cột mới, cách tính thời điểm đo).
@@ -268,7 +288,8 @@ Web: `BACKEND_URL` (chuyển tiếp `/api`), `NEXT_PUBLIC_BACKEND_PORT` (cổng 
 
 - **Đổi chân hoặc điện trở:** sửa cùng lúc firmware (đầu file), `hardware/wiring.svg`, `README.md` mục 1 và mục 3 của tài liệu này.
 - **Đổi định dạng MQTT:** xem cuối mục 5.
-- **Đổi ngưỡng/hằng số:** đầu `backend/src/analytics.ts` hoặc đầu firmware; cập nhật mục 4 và 7. Sau khi sửa `analytics.ts`, chạy `npm test`.
+- **Đổi ngưỡng/tham số của thùng:** sửa trên trang Quản trị (từng thùng). Đổi giá trị mặc định thì sửa cùng lúc `schema.sql` (`ALTER COLUMN ... SET DEFAULT`), `api.ts` (zod), form `web/app/admin/page.tsx`, đầu firmware và `simulator.py`; cập nhật mục 4, 7, 12.
+- **Đổi hằng số phía server** (gộp thu gom 10 phút, 3 mẫu SUSPECT, xác suất mô phỏng): `backend/src/analytics.ts`, `state.ts`, `sim.ts`; chạy `npm test`.
 - **Đổi CSDL:** thêm `ALTER TABLE ... IF NOT EXISTS` cuối `schema.sql`; cập nhật mục 6.
 - **Kiểm tra trước khi giao:** `backend: npm test` và `npx tsc`; `web: npm run build`; firmware biên dịch được trong Arduino IDE.
 - Mọi quyết định mới ghi vào mục 12, kèm ngày.

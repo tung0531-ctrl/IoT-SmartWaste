@@ -3,9 +3,10 @@ import express, { type Request, type Response } from 'express';
 import { z } from 'zod';
 import { q } from './db.ts';
 import { type AuthUser, hashPassword, requireAuth, signToken, verifyPassword } from './auth.ts';
-import { publishConfig, sendCommand } from './mqtt.ts';
+import { clearConfig, publishConfig, sendCommand } from './mqtt.ts';
 import { type Bin, binSummaries, getBin, priority, recordCollection } from './state.ts';
 import { broadcast } from './ws.ts';
+import { simCollected } from './sim.ts';
 
 export const api = express.Router();
 const TZ = () => process.env.TZ_NAME || 'Asia/Ho_Chi_Minh';
@@ -15,23 +16,37 @@ const idParam = (req: Request) => z.coerce.number().int().positive().parse(req.p
 const coord = (min: number, max: number) => z.number().min(min).max(max).nullable();
 const binFields = z.object({
   name: z.string().trim().min(1).max(100),
-  area_id: z.number().int().positive().nullable(),
+  area_id: z.number().int().positive().nullable().optional(),
+  area_name: z.string().trim().max(100).nullable().optional(), // gõ tên khu vực: có rồi thì dùng, chưa có thì tạo
   lat: coord(-90, 90), lng: coord(-180, 180),
   height_cm: z.number().min(5).max(400),
   full_dist_cm: z.number().min(2).max(400),
   warn_pct: z.number().int().min(1).max(99),
   full_pct: z.number().int().min(2).max(100),
   period_s: z.number().int().min(10).max(3600),
+  sample_s: z.number().int().min(2).max(3600).default(10),
+  change_pct: z.number().min(1).max(50).default(5),
+  jump_pct: z.number().min(5).max(100).default(30),
+  confirm_pct: z.number().min(1).max(50).default(5),
+  tolerance_cm: z.number().min(0).max(20).default(5),
+  drop_pct: z.number().min(5).max(100).default(30),
   source: z.enum(['REAL', 'SIMULATED']),
   status: z.enum(['ACTIVE', 'HIDDEN']).default('ACTIVE'),
-  image_url: z.union([z.url().max(500), z.literal('')]).nullable().transform((v) => v || null),
 });
-const binChecks = (b: { height_cm: number; full_dist_cm: number; warn_pct: number; full_pct: number }) =>
-  b.height_cm > b.full_dist_cm + 2 && b.warn_pct < b.full_pct;
-const BIN_RULES = 'Mốc rỗng phải xa hơn mốc đầy ít nhất 2 cm và ngưỡng sắp đầy nhỏ hơn ngưỡng đầy';
+const binChecks = (b: { height_cm: number; full_dist_cm: number; warn_pct: number; full_pct: number; sample_s: number; period_s: number }) =>
+  b.height_cm > b.full_dist_cm + 2 && b.warn_pct < b.full_pct && b.sample_s <= b.period_s;
+const BIN_RULES = 'Mốc rỗng phải xa hơn mốc đầy ít nhất 2 cm và ngưỡng sắp đầy nhỏ hơn ngưỡng đầy, chu kỳ đo không dài hơn chu kỳ gửi';
 const newBin = binFields.extend({ code: z.string().regex(/^[A-Za-z0-9_-]{1,32}$/, 'Mã thùng chỉ gồm chữ, số, - và _') })
   .refine(binChecks, BIN_RULES);
 const binUpdate = binFields.refine(binChecks, BIN_RULES);
+
+// Khu vực nhập ngay trong form thùng: ưu tiên tên (không phân biệt hoa thường), sau đó mới tới area_id
+async function resolveArea(b: { area_id?: number | null; area_name?: string | null }) {
+  if (b.area_name === undefined) return b.area_id ?? null;
+  if (!b.area_name) return null;
+  const [found] = await q<{ id: number }>('SELECT id FROM areas WHERE lower(name) = lower($1) ORDER BY id LIMIT 1', [b.area_name]);
+  return found?.id ?? (await q<{ id: number }>('INSERT INTO areas (name) VALUES ($1) RETURNING id', [b.area_name]))[0].id;
+}
 const areaInput = z.object({
   name: z.string().trim().min(1).max(100), description: z.string().max(500).default(''),
   center_lat: coord(-90, 90), center_lng: coord(-180, 180),
@@ -68,6 +83,11 @@ api.get('/bins', async (req, res) => {
   res.json(await binSummaries({ includeHidden: req.query.all === '1' && user(res).role === 'ADMIN' }));
 });
 
+// Thùng đã xoá mềm (để khôi phục); khai báo trước /bins/:id
+api.get('/bins/deleted', requireAuth('ADMIN'), async (_req, res) => {
+  res.json(await q(`SELECT id, code, name, source, deleted_at FROM bins WHERE status = 'DELETED' ORDER BY deleted_at DESC`));
+});
+
 api.get('/bins/:id', async (req, res) => {
   const [bin] = await binSummaries({ id: idParam(req), includeHidden: true });
   if (!bin) return res.status(404).json({ error: 'Không có thùng này' });
@@ -92,14 +112,16 @@ api.post('/bins', requireAuth('ADMIN'), async (req, res) => {
   const b = body.data;
   try {
     const [bin] = await q<Bin>(
-      `INSERT INTO bins (code, name, area_id, lat, lng, height_cm, full_dist_cm, warn_pct, full_pct, period_s, source, status, image_url)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
-      [b.code, b.name, b.area_id, b.lat, b.lng, b.height_cm, b.full_dist_cm, b.warn_pct, b.full_pct, b.period_s, b.source, b.status, b.image_url]);
+      `INSERT INTO bins (code, name, area_id, lat, lng, height_cm, full_dist_cm, warn_pct, full_pct, period_s, source, status,
+         sample_s, change_pct, jump_pct, confirm_pct, tolerance_cm, drop_pct)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING *`,
+      [b.code, b.name, await resolveArea(b), b.lat, b.lng, b.height_cm, b.full_dist_cm, b.warn_pct, b.full_pct, b.period_s, b.source, b.status,
+       b.sample_s, b.change_pct, b.jump_pct, b.confirm_pct, b.tolerance_cm, b.drop_pct]);
     publishConfig(bin);
     broadcast({ type: 'changed', bin_id: bin.id });
     res.status(201).json(bin);
   } catch (e: any) {
-    res.status(400).json({ error: e.code === '23505' ? 'Mã thùng đã tồn tại' : 'Không lưu được thùng (kiểm tra khu vực)' });
+    res.status(400).json({ error: e.code === '23505' ? 'Mã thùng đã tồn tại (kể cả thùng đã xoá). Chọn mã khác hoặc khôi phục thùng cũ' : 'Không lưu được thùng (kiểm tra khu vực)' });
   }
 });
 
@@ -109,27 +131,54 @@ api.put('/bins/:id', requireAuth('ADMIN'), async (req, res) => {
   const b = body.data;
   const [bin] = await q<Bin>(
     `UPDATE bins SET name = $2, area_id = $3, lat = $4, lng = $5, height_cm = $6, full_dist_cm = $7, warn_pct = $8,
-       full_pct = $9, period_s = $10, source = $11, status = $12, image_url = $13 WHERE id = $1 RETURNING *`,
-    [idParam(req), b.name, b.area_id, b.lat, b.lng, b.height_cm, b.full_dist_cm, b.warn_pct, b.full_pct, b.period_s, b.source, b.status, b.image_url]);
+       full_pct = $9, period_s = $10, source = $11, status = $12, sample_s = $13, change_pct = $14,
+       jump_pct = $15, confirm_pct = $16, tolerance_cm = $17, drop_pct = $18 WHERE id = $1 AND status <> 'DELETED' RETURNING *`,
+    [idParam(req), b.name, await resolveArea(b), b.lat, b.lng, b.height_cm, b.full_dist_cm, b.warn_pct, b.full_pct, b.period_s, b.source, b.status,
+     b.sample_s, b.change_pct, b.jump_pct, b.confirm_pct, b.tolerance_cm, b.drop_pct]);
   if (!bin) return res.status(404).json({ error: 'Không có thùng này' });
   publishConfig(bin); // cấu hình mới đẩy xuống ESP32 qua bản tin retained
   broadcast({ type: 'changed', bin_id: bin.id });
   res.json(bin);
 });
 
-// Ẩn thùng (giữ lịch sử), không xoá
-api.delete('/bins/:id', requireAuth('ADMIN'), async (req, res) => {
-  const [bin] = await q(`UPDATE bins SET status = 'HIDDEN' WHERE id = $1 RETURNING id`, [idParam(req)]);
+// Ẩn / hiện lại: thùng ẩn không lên dashboard và bị bỏ qua dữ liệu, nhưng vẫn sửa được trên Quản trị
+api.post('/bins/:id/visibility', requireAuth('ADMIN'), async (req, res) => {
+  const body = z.object({ hidden: z.boolean() }).safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: 'Thiếu trường hidden' });
+  const [bin] = await q<Bin>(`UPDATE bins SET status = $2 WHERE id = $1 AND status <> 'DELETED' RETURNING *`,
+    [idParam(req), body.data.hidden ? 'HIDDEN' : 'ACTIVE']);
   if (!bin) return res.status(404).json({ error: 'Không có thùng này' });
+  publishConfig(bin); // chỉ gửi khi đang dùng
+  broadcast({ type: 'changed', bin_id: bin.id });
+  res.json(bin);
+});
+
+// Xoá mềm: giữ lịch sử, khôi phục được; mã của thùng đã xoá không được dùng cho thùng mới
+api.delete('/bins/:id', requireAuth('ADMIN'), async (req, res) => {
+  const [bin] = await q<Bin>(
+    `UPDATE bins SET status = 'DELETED', deleted_at = now() WHERE id = $1 AND status <> 'DELETED' RETURNING *`, [idParam(req)]);
+  if (!bin) return res.status(404).json({ error: 'Không có thùng này' });
+  await q('UPDATE alerts SET resolved_at = now(), resolved_by = $2 WHERE bin_id = $1 AND resolved_at IS NULL', [bin.id, user(res).id]);
+  clearConfig(bin.code);
   broadcast({ type: 'changed', bin_id: bin.id });
   res.status(204).end();
+});
+
+// Khôi phục: mã thùng không bao giờ bị thùng khác dùng lại nên chỉ cần đổi trạng thái
+api.post('/bins/:id/restore', requireAuth('ADMIN'), async (req, res) => {
+  const [bin] = await q<Bin>(
+    `UPDATE bins SET status = 'ACTIVE', deleted_at = NULL WHERE id = $1 AND status = 'DELETED' RETURNING *`, [idParam(req)]);
+  if (!bin) return res.status(404).json({ error: 'Không có thùng đã xoá này' });
+  publishConfig(bin);
+  broadcast({ type: 'changed', bin_id: bin.id });
+  res.json(bin);
 });
 
 api.post('/bins/:id/collections', async (req, res) => {
   const bin = await getBin(idParam(req));
   if (!bin) return res.status(404).json({ error: 'Không có thùng này' });
   const result = await recordCollection(bin, 'MANUAL', new Date(), null, null, user(res).id);
-  if (bin.source === 'SIMULATED') sendCommand(bin, { cmd: 'collected' }); // thùng mô phỏng tự về 0%
+  if (bin.source === 'SIMULATED') { simCollected(bin); sendCommand(bin, { cmd: 'collected' }); } // thùng mô phỏng tự về 0%
   res.status(result.created ? 201 : 200).json(result);
 });
 
@@ -206,18 +255,21 @@ api.get('/stats', async (_req, res) => {
   const collectionsByArea = await q(
     `SELECT COALESCE(a.name, 'Chưa gán khu vực') AS area, count(*)::int AS collections
      FROM collection_events c JOIN bins b ON b.id = c.bin_id LEFT JOIN areas a ON a.id = b.area_id
-     WHERE c.collected_at > now() - interval '7 days' GROUP BY 1`);
+     WHERE c.collected_at > now() - interval '7 days' AND b.status <> 'DELETED' GROUP BY 1`);
   const perDay = await q(
     `SELECT to_char(collected_at AT TIME ZONE $1, 'YYYY-MM-DD') AS day, count(*)::int AS collections
-     FROM collection_events WHERE collected_at > now() - interval '7 days' GROUP BY 1 ORDER BY 1`, [TZ()]);
+     FROM collection_events c JOIN bins b ON b.id = c.bin_id
+     WHERE collected_at > now() - interval '7 days' AND b.status <> 'DELETED' GROUP BY 1 ORDER BY 1`, [TZ()]);
   const byHour = await q(
     `SELECT extract(hour FROM measured_at AT TIME ZONE $1)::int AS hour, round(avg(fill_pct)::numeric, 1)::float AS avg_fill,
             count(*)::int AS samples
-     FROM telemetry WHERE quality = 'OK' AND NOT lid_open AND fill_pct IS NOT NULL AND measured_at > now() - interval '7 days'
+     FROM telemetry t JOIN bins b ON b.id = t.bin_id
+     WHERE quality = 'OK' AND NOT lid_open AND fill_pct IS NOT NULL AND measured_at > now() - interval '7 days' AND b.status <> 'DELETED'
      GROUP BY 1 ORDER BY 1`, [TZ()]);
   const collectionsByHour = await q(
     `SELECT extract(hour FROM collected_at AT TIME ZONE $1)::int AS hour, count(*)::int AS collections
-     FROM collection_events WHERE collected_at > now() - interval '7 days' GROUP BY 1 ORDER BY 1`, [TZ()]);
+     FROM collection_events c JOIN bins b ON b.id = c.bin_id
+     WHERE collected_at > now() - interval '7 days' AND b.status <> 'DELETED' GROUP BY 1 ORDER BY 1`, [TZ()]);
   res.json({
     areas: [...byArea.values()].map((s) => ({
       area: s.area, bins: s.bins, avg_fill: avg(s.fills), avg_rate_pct_h: avg(s.rates),
@@ -236,7 +288,7 @@ api.get('/export/telemetry.csv', requireAuth('ADMIN'), async (req, res) => {
   const rows = await q(
     `SELECT b.code, b.source, t.measured_at, t.received_at, t.distance_cm, t.fill_pct, t.lid_open, t.quality, t.rssi, t.battery_v
      FROM telemetry t JOIN bins b ON b.id = t.bin_id
-     WHERE t.measured_at BETWEEN $1 AND $2 AND ($3::text IS NULL OR b.code = $3)
+     WHERE t.measured_at BETWEEN $1 AND $2 AND b.status <> 'DELETED' AND ($3::text IS NULL OR b.code = $3)
      ORDER BY b.code, t.measured_at LIMIT 200000`,
     [range.data.from, range.data.to, typeof req.query.bin === 'string' ? req.query.bin : null]);
   const cell = (v: unknown) => (v instanceof Date ? v.toISOString() : v === null ? '' : String(v));

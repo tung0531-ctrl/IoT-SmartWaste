@@ -9,9 +9,11 @@ import {
 export type Bin = {
   id: number; area_id: number | null; code: string; name: string; lat: number | null; lng: number | null;
   height_cm: number; full_dist_cm: number; warn_pct: number; full_pct: number; period_s: number;
-  source: 'REAL' | 'SIMULATED'; status: 'ACTIVE' | 'HIDDEN'; image_url: string | null; created_at: Date;
+  sample_s: number; change_pct: number; jump_pct: number; confirm_pct: number; tolerance_cm: number; drop_pct: number;
+  source: 'REAL' | 'SIMULATED'; status: 'ACTIVE' | 'HIDDEN' | 'DELETED'; created_at: Date;
+  deleted_at: Date | null;
 };
-type AlertType = 'WARN' | 'FULL' | 'OFFLINE' | 'SENSOR_FAULT';
+type AlertType = 'WARN' | 'FULL' | 'OFFLINE' | 'SENSOR_FAULT' | 'DROP';
 
 // Lần liên lạc gần nhất và trạng thái LWT, giữ trong bộ nhớ (LWT là retained nên broker gửi lại khi backend khởi động)
 export const lastSeen = new Map<number, number>();
@@ -31,14 +33,20 @@ export function connection(bin: Bin, now = Date.now()): 'ONLINE' | 'OFFLINE' | '
 }
 
 export const getBinByCode = async (code: string) =>
-  (await q<Bin>('SELECT * FROM bins WHERE code = $1', [code]))[0];
-export const getBin = async (id: number) => (await q<Bin>('SELECT * FROM bins WHERE id = $1', [id]))[0];
+  (await q<Bin>("SELECT * FROM bins WHERE code = $1 AND status <> 'DELETED'", [code]))[0];
+export const getBin = async (id: number) => (await q<Bin>("SELECT * FROM bins WHERE id = $1 AND status <> 'DELETED'", [id]))[0];
 
 // ---------- Cảnh báo ----------
-export async function openAlert(bin: Bin, type: AlertType) {
+// Số và giờ dạng Việt Nam cho phần chi tiết cảnh báo
+export const num1 = (x: number) => x.toLocaleString('vi-VN', { maximumFractionDigits: 1 });
+export const clock = (t: Date | number) =>
+  new Date(t).toLocaleTimeString('vi-VN', { timeZone: process.env.TZ_NAME || 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+// detail: số liệu gây ra cảnh báo (giữ của lần đầu khi cảnh báo còn mở)
+export async function openAlert(bin: Bin, type: AlertType, detail: string | null = null) {
   const [alert] = await q(
-    `INSERT INTO alerts (bin_id, type) VALUES ($1, $2)
-     ON CONFLICT (bin_id, type) WHERE resolved_at IS NULL DO NOTHING RETURNING *`, [bin.id, type]);
+    `INSERT INTO alerts (bin_id, type, detail) VALUES ($1, $2, $3)
+     ON CONFLICT (bin_id, type) WHERE resolved_at IS NULL DO NOTHING RETURNING *`, [bin.id, type, detail]);
   if (alert) {
     console.log(`[canh bao] ${bin.code}: ${type}`);
     broadcast({ type: 'alert', alert: { ...alert, bin_code: bin.code, bin_name: bin.name } });
@@ -54,10 +62,14 @@ export async function resolveAlerts(binId: number, types: AlertType[], userId: n
 
 // Đánh giá lại cảnh báo mức đầy và lỗi cảm biến theo các mẫu mới nhất (lúc nắp đóng)
 export async function evaluateAlerts(bin: Bin) {
-  const recent = await q<{ quality: string; fill_pct: number | null }>(
-    `SELECT quality, fill_pct FROM telemetry WHERE bin_id = $1 AND NOT lid_open
+  const recent = await q<{ quality: string; fill_pct: number | null; distance_cm: number | null; measured_at: Date }>(
+    `SELECT quality, fill_pct, distance_cm, measured_at FROM telemetry WHERE bin_id = $1 AND NOT lid_open
      ORDER BY measured_at DESC LIMIT 3`, [bin.id]);
-  if (recent.length === 3 && recent.every((r) => r.quality === 'SUSPECT')) await openAlert(bin, 'SENSOR_FAULT');
+  if (recent.length === 3 && recent.every((r) => r.quality === 'SUSPECT')) {
+    const values = [...recent].reverse().map((r) => `${clock(r.measured_at)}: ${r.distance_cm === null ? 'không có tiếng vọng' : num1(r.distance_cm) + ' cm'}`);
+    await openAlert(bin, 'SENSOR_FAULT', `3 lần đo liên tiếp không hợp lệ khi nắp đóng (${values.join('; ')}). ` +
+      `Hợp lệ khi đo được và không gần cảm biến hơn ${num1(bin.full_dist_cm - bin.tolerance_cm)} cm`);
+  }
   if (recent[0]?.quality === 'OK') await resolveAlerts(bin.id, ['SENSOR_FAULT']);
 
   const fill = await latestOkFill(bin.id);
@@ -107,7 +119,7 @@ export async function recordCollection(bin: Bin, method: 'AUTO_DETECT' | 'BUTTON
   });
   if (result.created) {
     console.log(`[thu gom] ${bin.code}: ${method}`);
-    await resolveAlerts(bin.id, ['WARN', 'FULL']);
+    await resolveAlerts(bin.id, ['WARN', 'FULL', 'DROP']); // đã có người thu: giảm bất thường trước đó coi như đã xử lý
     broadcast({ type: 'changed', bin_id: bin.id });
   }
   return result;
@@ -117,6 +129,7 @@ export async function recordCollection(bin: Bin, method: 'AUTO_DETECT' | 'BUTTON
 export type BinSummary = Bin & {
   area_name: string | null; fill_pct: number | null; fill_at: Date | null; awaiting_reading: boolean;
   last_seen: Date | null; lid_open: boolean | null; last_quality: string | null; last_collected_at: Date | null;
+  last_collected_pct: number | null;
   connection: string; state: BinState; rate_pct_h: number | null; eta: number | null; open_alerts: AlertType[];
 };
 
@@ -124,6 +137,7 @@ export async function binSummaries(opts: { includeHidden?: boolean; id?: number 
   const rows = await q(
     `SELECT b.*, a.name AS area_name, lo.fill_pct, lo.measured_at AS fill_at,
             ls.received_at AS last_seen, ls.lid_open, ls.quality AS last_quality, lc.collected_at AS last_collected_at,
+            lc.fill_before - lc.fill_after AS last_collected_pct,
             COALESCE((SELECT array_agg(type) FROM alerts WHERE bin_id = b.id AND resolved_at IS NULL), '{}') AS open_alerts
      FROM bins b
      LEFT JOIN areas a ON a.id = b.area_id
@@ -132,10 +146,13 @@ export async function binSummaries(opts: { includeHidden?: boolean; id?: number 
        ORDER BY measured_at DESC LIMIT 1) lo ON true
      LEFT JOIN LATERAL (SELECT received_at, lid_open, quality FROM telemetry
        WHERE bin_id = b.id ORDER BY received_at DESC LIMIT 1) ls ON true
-     LEFT JOIN LATERAL (SELECT collected_at FROM collection_events
-       WHERE bin_id = b.id ORDER BY collected_at DESC LIMIT 1) lc ON true
-     WHERE ($1 OR b.status = 'ACTIVE') AND ($2::int IS NULL OR b.id = $2)
-     ORDER BY b.id`, [opts.includeHidden ?? false, opts.id ?? null]);
+     -- Lần thu gần nhất; nút/web không có mức sau thu thì lấy mẫu OK đầu tiên sau lúc thu
+     LEFT JOIN LATERAL (SELECT c.collected_at, c.fill_before, COALESCE(c.fill_after, (SELECT fill_pct FROM telemetry
+         WHERE bin_id = b.id AND quality = 'OK' AND NOT lid_open AND fill_pct IS NOT NULL AND measured_at > c.collected_at
+         ORDER BY measured_at LIMIT 1)) AS fill_after
+       FROM collection_events c WHERE c.bin_id = b.id ORDER BY c.collected_at DESC LIMIT 1) lc ON true
+     WHERE ($1 OR b.status = 'ACTIVE') AND b.status <> 'DELETED' AND ($2::int IS NULL OR b.id = $2)
+     ORDER BY b.code`, [opts.includeHidden ?? false, opts.id ?? null]);
 
   const now = Date.now();
   return Promise.all(rows.map(async (r: any) => {
@@ -151,6 +168,7 @@ export async function binSummaries(opts: { includeHidden?: boolean; id?: number 
     const conn = connection(r, now);
     return {
       ...r, fill_pct: fill, awaiting_reading: awaiting, connection: conn,
+      last_collected_pct: r.last_collected_pct === null ? null : Math.round(r.last_collected_pct),
       state: binState(fill, r.warn_pct, r.full_pct, conn),
       rate_pct_h: rate === null ? null : Math.round(rate * 10) / 10,
       eta: etaToFull(fill, rate, r.full_pct, now),

@@ -3,8 +3,9 @@ import { type FormEvent, useState } from 'react';
 import { Shell, StateBadge } from '@/components/Shell';
 import { api, type Bin, useLive, useSocket } from '@/lib/api';
 
-type Area = { id: number; name: string; description: string; center_lat: number | null; center_lng: number | null };
+type Area = { id: number; name: string };
 type UserRow = { id: number; name: string; email: string; role: string };
+type DeletedBin = { id: number; code: string; name: string; deleted_at: string };
 
 const num = (v: FormDataEntryValue | null) => (v === null || v === '' ? null : Number(v));
 
@@ -14,10 +15,10 @@ export default function AdminPage() {
 
 function Admin() {
   const { data: bins, reload: reloadBins } = useLive<Bin[]>('/bins?all=1');
+  const { data: deleted, reload: reloadDeleted } = useLive<DeletedBin[]>('/bins/deleted');
   const { data: areas, reload: reloadAreas } = useLive<Area[]>('/areas');
   const { data: users, reload: reloadUsers } = useLive<UserRow[]>('/users');
   const [editing, setEditing] = useState<Bin | null>(null);
-  const [editingArea, setEditingArea] = useState<Area | null>(null);
   const [error, setError] = useState('');
   const [replies, setReplies] = useState<string[]>([]);
 
@@ -37,10 +38,12 @@ function Admin() {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const body = {
-      code: f.get('code'), name: f.get('name'), area_id: num(f.get('area_id')), lat: num(f.get('lat')), lng: num(f.get('lng')),
+      code: f.get('code'), name: f.get('name'), area_name: String(f.get('area_name') ?? '').trim() || null, lat: num(f.get('lat')), lng: num(f.get('lng')),
       height_cm: num(f.get('height_cm')), full_dist_cm: num(f.get('full_dist_cm')), warn_pct: num(f.get('warn_pct')),
-      full_pct: num(f.get('full_pct')), period_s: num(f.get('period_s')), source: f.get('source'),
-      status: f.get('status') ?? 'ACTIVE', image_url: f.get('image_url') || null,
+      full_pct: num(f.get('full_pct')), period_s: num(f.get('period_s')),
+      sample_s: num(f.get('sample_s')), change_pct: num(f.get('change_pct')), jump_pct: num(f.get('jump_pct')),
+      confirm_pct: num(f.get('confirm_pct')), tolerance_cm: num(f.get('tolerance_cm')), drop_pct: num(f.get('drop_pct')), source: f.get('source'),
+      status: f.get('status') ?? 'ACTIVE',
     };
     const form = e.currentTarget;
     run(async () => {
@@ -48,21 +51,7 @@ function Admin() {
       else await api('/bins', { method: 'POST', json: body });
       setEditing(null);
       form.reset();
-      reloadBins();
-    });
-  }
-
-  function saveArea(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const f = new FormData(e.currentTarget);
-    const body = { name: f.get('name'), description: f.get('description') ?? '', center_lat: num(f.get('lat')), center_lng: num(f.get('lng')) };
-    const form = e.currentTarget;
-    run(async () => {
-      if (editingArea) await api(`/areas/${editingArea.id}`, { method: 'PUT', json: body });
-      else await api('/areas', { method: 'POST', json: body });
-      setEditingArea(null);
-      form.reset();
-      reloadAreas();
+      reloadBins(); reloadAreas();
     });
   }
 
@@ -88,23 +77,36 @@ function Admin() {
 
       <div className="card">
         <h2>{b ? `Sửa thùng ${b.code}` : 'Thêm thùng'}</h2>
-        <form className="form" onSubmit={saveBin} key={b?.id ?? 'new'}>
-          <label>Mã thùng (= tài khoản MQTT)<input name="code" required defaultValue={b?.code} disabled={!!b} pattern="[A-Za-z0-9_\-]{1,32}" /></label>
-          <label>Tên<input name="name" required defaultValue={b?.name} /></label>
-          <label>Khu vực<select name="area_id" defaultValue={b?.area_id ?? ''}>
-            <option value="">— chưa gán —</option>{areas?.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-          </select></label>
-          <label>Vĩ độ<input name="lat" type="number" step="any" defaultValue={b?.lat ?? ''} /></label>
-          <label>Kinh độ<input name="lng" type="number" step="any" defaultValue={b?.lng ?? ''} /></label>
-          <label>Khoảng cách tới đáy khi rỗng (cm)<input name="height_cm" type="number" step="0.1" required defaultValue={b?.height_cm ?? 50} /></label>
-          <label>Khoảng cách tới vạch đầy (cm)<input name="full_dist_cm" type="number" step="0.1" required defaultValue={b?.full_dist_cm ?? 10} /></label>
-          <label>Ngưỡng sắp đầy (%)<input name="warn_pct" type="number" required defaultValue={b?.warn_pct ?? 70} /></label>
-          <label>Ngưỡng đầy (%)<input name="full_pct" type="number" required defaultValue={b?.full_pct ?? 85} /></label>
-          <label>Chu kỳ gửi (giây)<input name="period_s" type="number" required defaultValue={b?.period_s ?? 60} /></label>
-          <label>Nguồn<select name="source" defaultValue={b?.source ?? 'REAL'}><option value="REAL">Thùng thật</option><option value="SIMULATED">Mô phỏng</option></select></label>
-          {b && <label>Hiển thị<select name="status" defaultValue={b.status}><option value="ACTIVE">Đang dùng</option><option value="HIDDEN">Ẩn</option></select></label>}
-          <label>Ảnh minh hoạ (URL)<input name="image_url" type="url" defaultValue={b?.image_url ?? ''} /></label>
-          <div className="row">
+        <form onSubmit={saveBin} key={b?.id ?? 'new'}>
+          <h3 className="group">Thông tin thùng</h3>
+          <div className="form">
+            <label>Mã thùng (= tài khoản MQTT)<input name="code" required defaultValue={b?.code} disabled={!!b} pattern="[A-Za-z0-9_\-]{1,32}" /></label>
+            <label>Tên<input name="name" required defaultValue={b?.name} /></label>
+            <label>Khu vực (chọn hoặc gõ tên mới)<input name="area_name" list="area-list" defaultValue={b?.area_name ?? ''} placeholder="— chưa gán —" /></label>
+            <datalist id="area-list">{areas?.map((a) => <option key={a.id} value={a.name} />)}</datalist>
+            <label>Vĩ độ<input name="lat" type="number" step="any" defaultValue={b?.lat ?? ''} /></label>
+            <label>Kinh độ<input name="lng" type="number" step="any" defaultValue={b?.lng ?? ''} /></label>
+            <label>Nguồn<select name="source" defaultValue={b?.source ?? 'REAL'}><option value="REAL">Thùng thật</option><option value="SIMULATED">Mô phỏng</option></select></label>
+            {b && <label>Hiển thị<select name="status" defaultValue={b.status}><option value="ACTIVE">Đang dùng</option><option value="HIDDEN">Ẩn</option></select></label>}
+          </div>
+          <h3 className="group">Hiệu chuẩn và ngưỡng</h3>
+          <div className="form">
+            <label>Khoảng cách tới đáy khi rỗng (cm)<input name="height_cm" type="number" step="0.1" required defaultValue={b?.height_cm ?? 50} /></label>
+            <label>Khoảng cách tới vạch đầy (cm)<input name="full_dist_cm" type="number" step="0.1" required defaultValue={b?.full_dist_cm ?? 2} /></label>
+            <label>Ngưỡng sắp đầy (%)<input name="warn_pct" type="number" required defaultValue={b?.warn_pct ?? 30} /></label>
+            <label>Ngưỡng đầy (%)<input name="full_pct" type="number" required defaultValue={b?.full_pct ?? 80} /></label>
+          </div>
+          <h3 className="group">Thông số đo và gửi</h3>
+          <div className="form">
+            <label>Đo mỗi (giây)<input name="sample_s" type="number" min="2" required defaultValue={b?.sample_s ?? 10} /></label>
+            <label>Chu kỳ gửi (giây)<input name="period_s" type="number" required defaultValue={b?.period_s ?? 60} /></label>
+            <label>Gửi ngay khi mức đầy đổi từ (%)<input name="change_pct" type="number" step="0.1" min="1" required defaultValue={b?.change_pct ?? 5} /></label>
+            <label>Mức nhảy cần xác nhận khi nắp không mở (%)<input name="jump_pct" type="number" step="0.1" min="5" required defaultValue={b?.jump_pct ?? 30} /></label>
+            <label>Mẫu xác nhận lệch dưới (%)<input name="confirm_pct" type="number" step="0.1" min="1" required defaultValue={b?.confirm_pct ?? 5} /></label>
+            <label>Sai số cho phép gần hơn vạch đầy (cm)<input name="tolerance_cm" type="number" step="0.1" min="0" required defaultValue={b?.tolerance_cm ?? 5} /></label>
+            <label>Giảm từ ngần này thì tính là đã thu gom (%)<input name="drop_pct" type="number" step="0.1" min="5" required defaultValue={b?.drop_pct ?? 30} /></label>
+          </div>
+          <div className="row" style={{ marginTop: 12 }}>
             <button className="primary">{b ? 'Lưu' : 'Thêm'}</button>
             {b && <button type="button" onClick={() => setEditing(null)}>Huỷ</button>}
           </div>
@@ -124,7 +126,15 @@ function Admin() {
                   <td>{bin.height_cm} / {bin.full_dist_cm} cm</td><td>{bin.warn_pct}% / {bin.full_pct}%</td>
                   <td className="row">
                     <button onClick={() => { setEditing(bin); scrollTo({ top: 0, behavior: 'smooth' }); }}>Sửa</button>
-                    {bin.status === 'ACTIVE' && <button className="danger" onClick={() => run(async () => { await api(`/bins/${bin.id}`, { method: 'DELETE' }); reloadBins(); })}>Ẩn</button>}
+                    <button onClick={() => run(async () => {
+                      await api(`/bins/${bin.id}/visibility`, { method: 'POST', json: { hidden: bin.status === 'ACTIVE' } });
+                      reloadBins();
+                    })}>{bin.status === 'ACTIVE' ? 'Ẩn' : 'Hiện lại'}</button>
+                    <button className="danger" onClick={() => confirm(`Xoá thùng ${bin.code}? Lịch sử vẫn được giữ, khôi phục được ở mục "Thùng đã xoá".`) && run(async () => {
+                      await api(`/bins/${bin.id}`, { method: 'DELETE' });
+                      if (editing?.id === bin.id) setEditing(null);
+                      reloadBins(); reloadDeleted();
+                    })}>Xoá</button>
                     {bin.source === 'REAL' && bin.status === 'ACTIVE' && <>
                       <button onClick={() => command(bin, 'ping')}>Ping</button>
                       <button onClick={() => command(bin, 'calibrate', 'empty')} title="Thùng rỗng, nắp đóng">Đo mốc rỗng</button>
@@ -137,24 +147,20 @@ function Admin() {
           </table>
         </div>
         {!!replies.length && <><h2 style={{ marginTop: 12 }}>Phản hồi từ thiết bị</h2>{replies.map((r) => <div key={r} className="muted">{r}</div>)}</>}
+        {!!deleted?.length && <>
+          <h2 style={{ marginTop: 12 }}>Thùng đã xoá</h2>
+          <table><tbody>{deleted.map((d) => (
+            <tr key={d.id}>
+              <td>{d.code}</td><td>{d.name}</td><td className="muted">xoá lúc {new Date(d.deleted_at).toLocaleString('vi-VN')}</td>
+              <td><button onClick={() => run(async () => {
+                await api(`/bins/${d.id}/restore`, { method: 'POST' });
+                reloadBins(); reloadDeleted();
+              })}>Khôi phục</button></td>
+            </tr>
+          ))}</tbody></table>
+        </>}
       </div>
 
-      <div className="grid">
-        <div className="card">
-          <h2>{editingArea ? `Sửa khu vực ${editingArea.name}` : 'Khu vực'}</h2>
-          <form className="form" onSubmit={saveArea} key={editingArea?.id ?? 'new'}>
-            <label>Tên<input name="name" required defaultValue={editingArea?.name} /></label>
-            <label>Mô tả<input name="description" defaultValue={editingArea?.description} /></label>
-            <label>Vĩ độ tâm<input name="lat" type="number" step="any" defaultValue={editingArea?.center_lat ?? ''} /></label>
-            <label>Kinh độ tâm<input name="lng" type="number" step="any" defaultValue={editingArea?.center_lng ?? ''} /></label>
-            <div className="row"><button className="primary">{editingArea ? 'Lưu' : 'Thêm'}</button>
-              {editingArea && <button type="button" onClick={() => setEditingArea(null)}>Huỷ</button>}</div>
-          </form>
-          <table style={{ marginTop: 12 }}><tbody>
-            {areas?.map((a) => <tr key={a.id}><td>{a.name}</td><td className="muted">{a.description}</td>
-              <td><button onClick={() => setEditingArea(a)}>Sửa</button></td></tr>)}
-          </tbody></table>
-        </div>
         <div className="card">
           <h2>Tài khoản</h2>
           <form className="form" onSubmit={saveUser}>
@@ -168,7 +174,6 @@ function Admin() {
             {users?.map((u) => <tr key={u.id}><td>{u.name}</td><td>{u.email}</td><td>{u.role === 'ADMIN' ? 'Quản trị' : 'Nhân viên'}</td></tr>)}
           </tbody></table>
         </div>
-      </div>
     </>
   );
 }

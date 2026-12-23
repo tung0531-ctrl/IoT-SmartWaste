@@ -34,7 +34,6 @@ function BinDetail() {
       <h1>{bin.name} <span className="muted">({bin.code})</span> <StateBadge state={bin.state} /></h1>
       <div className="grid">
         <div className="card">
-          {bin.image_url && <img className="detail-img" src={bin.image_url} alt={`Ảnh thùng ${bin.name}`} />}
           <dl>
             <dt>Mức đầy hiện tại</dt><dd><FillBar fill={bin.fill_pct} warn={bin.warn_pct} full={bin.full_pct} />
               {bin.awaiting_reading && <span className="muted">Vừa thu gom, chờ số đo mới</span>}</dd>

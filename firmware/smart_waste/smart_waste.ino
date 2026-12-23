@@ -25,11 +25,6 @@ constexpr int PIN_BATTERY = 34;     // chia áp 2,2k/2,2k (tỉ lệ 2), chỉ d
 constexpr bool HAS_BATTERY_DIVIDER = false;
 
 // ---------- Thông số xử lý ----------
-constexpr uint32_t SAMPLE_INTERVAL_MS = 10000;
-constexpr float CHANGE_PCT = 5;      // gửi ngay khi mức đầy đổi từ 5%
-constexpr float JUMP_PCT = 30;       // thay đổi đột ngột cần xác nhận
-constexpr float CONFIRM_PCT = 5;     // 2 mẫu liên tiếp lệch < 5% thì coi là thật
-constexpr float CALIB_TOLERANCE_CM = 3;
 constexpr size_t QUEUE_SIZE = 200;   // khoảng 3 giờ mẫu định kỳ 60 s
 constexpr uint32_t ACK_TIMEOUT_MS = 5000;
 constexpr uint32_t DEBOUNCE_MS = 50;
@@ -39,8 +34,14 @@ const char *AP_PASSWORD = "12345678";  // mật khẩu Wi-Fi cài đặt, nên �
 struct Settings {
   String ssid, pass, host, code, mqttPass;
   uint16_t port = 1883;
-  float emptyCm = 50, fullCm = 10;   // H_rỗng, H_đầy (server gửi xuống sau hiệu chuẩn)
-  int warnPct = 70, fullPct = 85, periodS = 60;
+  float emptyCm = 50, fullCm = 2;    // H_rỗng, H_đầy (server gửi xuống sau hiệu chuẩn)
+  int warnPct = 30, fullPct = 80, periodS = 60;
+  // Tham số đo, server gửi xuống từ trang Quản trị; đây chỉ là giá trị khi chưa nhận được cấu hình
+  int sampleS = 10;          // đo mỗi bao nhiêu giây
+  float changePct = 5;       // mức đầy đổi từ ngần này % thì gửi ngay
+  float jumpPct = 30;        // nhảy từ ngần này % mà nắp không mở thì chờ xác nhận
+  float confirmPct = 5;      // mẫu kế tiếp lệch dưới ngần này % thì xác nhận
+  float toleranceCm = 5;     // gần hơn vạch đầy quá ngần này cm thì nghi ngờ (vật chạm/che cảm biến)
 } cfg;
 Preferences prefs;
 uint32_t bootId = 0;
@@ -54,10 +55,15 @@ void loadSettings() {
   cfg.code = prefs.getString("code", "");
   cfg.mqttPass = prefs.getString("mpass", "");
   cfg.emptyCm = prefs.getFloat("empty", 50);
-  cfg.fullCm = prefs.getFloat("full", 10);
-  cfg.warnPct = prefs.getInt("warn", 70);
-  cfg.fullPct = prefs.getInt("fullp", 85);
+  cfg.fullCm = prefs.getFloat("full", 2);
+  cfg.warnPct = prefs.getInt("warn", 30);
+  cfg.fullPct = prefs.getInt("fullp", 80);
   cfg.periodS = prefs.getInt("period", 60);
+  cfg.sampleS = prefs.getInt("sample", 10);
+  cfg.changePct = prefs.getFloat("chg", 5);
+  cfg.jumpPct = prefs.getFloat("jump", 30);
+  cfg.confirmPct = prefs.getFloat("conf", 5);
+  cfg.toleranceCm = prefs.getFloat("tol", 5);
   bootId = prefs.getUInt("boot", 0) + 1;  // tăng mỗi lần khởi động để server phân biệt seq
   prefs.putUInt("boot", bootId);
 }
@@ -314,19 +320,20 @@ void takeSample() {
     r.quality = Q_LID_OPEN;  // nắp mở: không lấy mẫu mức đầy
   } else {
     float d = measureMedian();
-    if (isnan(d) || d > cfg.emptyCm + CALIB_TOLERANCE_CM || d < cfg.fullCm - CALIB_TOLERANCE_CM) {
-      r.quality = Q_SUSPECT;  // timeout hoặc ngoài khoảng hiệu chuẩn
+    // Xa hơn mốc rỗng là sóng dội vòng thành thùng: vẫn là thùng rỗng, công thức bên dưới kẹp về 0%.
+    if (isnan(d) || d < cfg.fullCm - cfg.toleranceCm) {
+      r.quality = Q_SUSPECT;  // timeout hoặc gần cảm biến bất thường
       r.distance = d;
     } else {
       float fill = (cfg.emptyCm - d) / (cfg.emptyCm - cfg.fullCm) * 100.0f;
       fill = constrain(fill, 0.0f, 100.0f);
       r.distance = d;
       r.fill = fill;
-      bool jump = !isnan(lastOkFill) && fabsf(fill - lastOkFill) >= JUMP_PCT;
+      bool jump = !isnan(lastOkFill) && fabsf(fill - lastOkFill) >= cfg.jumpPct;
       // Nhảy đột ngột mà không ai mở nắp: chờ mẫu kế tiếp xác nhận.
       // Nắp vừa mở (đổ rác hoặc thu gom) thì chấp nhận ngay, để server nhận ra lần thu gom.
       if (jump && !lidOpenedSinceSample &&
-          !(!isnan(candidateFill) && fabsf(fill - candidateFill) < CONFIRM_PCT)) {
+          !(!isnan(candidateFill) && fabsf(fill - candidateFill) < cfg.confirmPct)) {
         r.quality = Q_SUSPECT;
         candidateFill = fill;
       } else {
@@ -340,7 +347,7 @@ void takeSample() {
   bool due = !everSent || millis() - lastSentAt >= (uint32_t)cfg.periodS * 1000;
   bool qualityChanged = r.quality != lastSentQuality;
   bool fillChanged = r.quality == Q_OK &&
-    (isnan(lastSentFill) || fabsf(r.fill - lastSentFill) >= CHANGE_PCT || levelOf(r.fill) != levelOf(lastSentFill));
+    (isnan(lastSentFill) || fabsf(r.fill - lastSentFill) >= cfg.changePct || levelOf(r.fill) != levelOf(lastSentFill));
   if (due || qualityChanged || fillChanged) {
     enqueue(r);
     everSent = true;
@@ -363,12 +370,20 @@ void handleInbox() {
     if (topic.endsWith("/config")) {
       float empty = doc["empty_cm"] | cfg.emptyCm, full = doc["full_cm"] | cfg.fullCm;
       int warn = doc["warn_pct"] | cfg.warnPct, fullPct = doc["full_pct"] | cfg.fullPct;
-      int period = doc["period_s"] | cfg.periodS;
-      if (empty <= full + 2 || warn >= fullPct || period < 10) continue;  // cấu hình vô lý thì bỏ qua
+      int period = doc["period_s"] | cfg.periodS, sample = doc["sample_s"] | cfg.sampleS;
+      float chg = doc["change_pct"] | cfg.changePct, jump = doc["jump_pct"] | cfg.jumpPct;
+      float conf = doc["confirm_pct"] | cfg.confirmPct, tol = doc["tolerance_cm"] | cfg.toleranceCm;
+      // cấu hình vô lý thì bỏ qua cả bản tin
+      if (empty <= full + 2 || warn >= fullPct || period < 10 || sample < 2 || sample > period ||
+          chg < 1 || jump < 5 || conf < 1 || tol < 0) continue;
       cfg.emptyCm = empty; cfg.fullCm = full; cfg.warnPct = warn; cfg.fullPct = fullPct; cfg.periodS = period;
+      cfg.sampleS = sample; cfg.changePct = chg; cfg.jumpPct = jump; cfg.confirmPct = conf; cfg.toleranceCm = tol;
       prefs.putFloat("empty", empty); prefs.putFloat("full", full);
       prefs.putInt("warn", warn); prefs.putInt("fullp", fullPct); prefs.putInt("period", period);
-      Serial.printf("Cau hinh moi: rong=%.1f day=%.1f nguong=%d/%d chu ky=%d s\n", empty, full, warn, fullPct, period);
+      prefs.putInt("sample", sample); prefs.putFloat("chg", chg); prefs.putFloat("jump", jump);
+      prefs.putFloat("conf", conf); prefs.putFloat("tol", tol);
+      Serial.printf("Cau hinh moi: rong=%.1f day=%.1f nguong=%d/%d chu ky=%d s do moi %d s doi %.0f%% nhay %.0f%% xac nhan %.0f%% sai so %.1f cm\n",
+                    empty, full, warn, fullPct, period, sample, chg, jump, conf, tol);
       updateLeds();
     } else if (topic.endsWith("/cmd")) {
       String cmd = doc["cmd"] | "";
@@ -432,7 +447,7 @@ void loop() {
   if (!lidClosed()) lidOpenedSinceSample = true;
   pollButton();
   handleInbox();
-  if (lastSampleAt == 0 || millis() - lastSampleAt >= SAMPLE_INTERVAL_MS) {
+  if (lastSampleAt == 0 || millis() - lastSampleAt >= (uint32_t)cfg.sampleS * 1000) {
     lastSampleAt = millis();
     takeSample();
   }

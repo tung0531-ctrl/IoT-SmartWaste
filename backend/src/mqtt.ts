@@ -3,9 +3,9 @@ import mqtt from 'mqtt';
 import { z } from 'zod';
 import { q } from './db.ts';
 import { broadcast } from './ws.ts';
-import { isCollectionDrop } from './analytics.ts';
+import { classifyDrop } from './analytics.ts';
 import {
-  type Bin, evaluateAlerts, getBinByCode, lastSeen, lwt, openAlert, recordCollection, resolveAlerts,
+  type Bin, clock, evaluateAlerts, getBinByCode, lastSeen, lwt, num1, openAlert, recordCollection, resolveAlerts,
 } from './state.ts';
 
 const TOPIC = /^smartwaste\/bins\/([A-Za-z0-9_-]{1,32})\/(telemetry|event|status|reply)$/;
@@ -74,7 +74,9 @@ async function handle(topic: string, text: string) {
     if (text !== 'online' && text !== 'offline') return;
     lwt.set(bin.id, { state: text, at: now });
     if (text === 'offline') {
-      if (lastSeen.has(bin.id)) await openAlert(bin, 'OFFLINE');
+      if (lastSeen.has(bin.id)) {
+        await openAlert(bin, 'OFFLINE', `Broker báo thùng ngắt kết nối lúc ${clock(now)} (bản tin LWT); tin cuối lúc ${clock(lastSeen.get(bin.id)!)}`);
+      }
     } else {
       lastSeen.set(bin.id, now);
       await resolveAlerts(bin.id, ['OFFLINE']);
@@ -112,8 +114,11 @@ async function handle(topic: string, text: string) {
     const [prev] = await q<{ fill_pct: number }>(
       `SELECT fill_pct FROM telemetry WHERE bin_id = $1 AND quality = 'OK' AND NOT lid_open AND fill_pct IS NOT NULL
        AND measured_at < $2 ORDER BY measured_at DESC LIMIT 1`, [bin.id, measuredAt]);
-    if (prev && isCollectionDrop(prev.fill_pct, t.fill_pct)) {
-      await recordCollection(bin, 'AUTO_DETECT', measuredAt, prev.fill_pct, t.fill_pct);
+    const kind = prev ? classifyDrop(prev.fill_pct, t.fill_pct, bin.drop_pct, bin.change_pct) : null;
+    if (kind === 'COLLECTION') await recordCollection(bin, 'AUTO_DETECT', measuredAt, prev.fill_pct, t.fill_pct);
+    if (kind === 'DROP') {
+      await openAlert(bin, 'DROP', `Lúc ${clock(measuredAt)} mức đầy giảm ${num1(prev.fill_pct)}% → ${num1(t.fill_pct)}% ` +
+        `(−${num1(prev.fill_pct - t.fill_pct)}%, khoảng cách ${num1(t.distance_cm ?? 0)} cm), chưa tới ngưỡng thu gom ${num1(bin.drop_pct)}%`);
     }
   }
   await evaluateAlerts(bin);
@@ -145,8 +150,21 @@ export function publishConfig(bin: Bin) {
   if (!client?.connected || bin.status !== 'ACTIVE') return;
   const config = {
     empty_cm: bin.height_cm, full_cm: bin.full_dist_cm, warn_pct: bin.warn_pct, full_pct: bin.full_pct, period_s: bin.period_s,
+    sample_s: bin.sample_s, change_pct: bin.change_pct, jump_pct: bin.jump_pct, confirm_pct: bin.confirm_pct, tolerance_cm: bin.tolerance_cm,
   };
   client.publish(`smartwaste/bins/${bin.code}/config`, JSON.stringify(config), { qos: 1, retain: true });
+}
+
+export const mqttReady = () => !!client?.connected;
+
+// Bộ mô phỏng trong backend gửi thay cho thùng SIMULATED (tài khoản backend được ghi mọi topic smartwaste/#)
+export function publishAs(code: string, kind: 'telemetry' | 'event' | 'status', payload: string, retain = false) {
+  if (client?.connected) client.publish(`smartwaste/bins/${code}/${kind}`, payload, { qos: 1, retain });
+}
+
+// Xoá bản tin cấu hình retained để thiết bị kết nối sau không nhận cấu hình của thùng đã xoá
+export function clearConfig(code: string) {
+  if (client?.connected) client.publish(`smartwaste/bins/${code}/config`, '', { qos: 1, retain: true });
 }
 
 export function sendCommand(bin: Bin, command: object) {

@@ -2,7 +2,11 @@
 import Link from 'next/link';
 import { BinMap } from '@/components/BinMap';
 import { FillBar, Shell, StateBadge } from '@/components/Shell';
+import { useSort } from '@/components/Sort';
 import { type Alert, ALERT_LABEL, api, type Bin, fmtAgo, fmtEta, fmtPct, fmtTime, useLive } from '@/lib/api';
+
+const STATE_RANK = { FULL: 0, WARN: 1, NORMAL: 2, UNKNOWN: 3, OFFLINE: 4 };
+const ANOMALY = ['SENSOR_FAULT', 'DROP', 'OFFLINE']; // cảnh báo không phải mức đầy
 
 type Stats = {
   areas: { area: string; bins: number; avg_fill: number | null; avg_rate_pct_h: number | null; collections_7d: number }[];
@@ -21,11 +25,25 @@ function DashboardBody() {
   const { data: stats } = useLive<Stats>('/stats');
   const bins = pr?.items ?? [];
   const count = (s: string) => bins.filter((b) => b.state === s).length;
+  const rank = new Map(bins.map((b, i) => [b.id, i + 1])); // thứ tự ưu tiên do server tính
+  const binTable = useSort(bins, {
+    rank: (b) => rank.get(b.id) ?? null, name: (b) => b.name, area: (b) => b.area_name, state: (b) => STATE_RANK[b.state],
+    fill: (b) => b.fill_pct, rate: (b) => b.rate_pct_h, eta: (b) => b.eta, seen: (b) => (b.last_seen ? Date.parse(b.last_seen) : null),
+    collected: (b) => (b.last_collected_at ? Date.parse(b.last_collected_at) : null),
+    source: (b) => b.source,
+  });
+  const anomalyTable = useSort((alerts ?? []).filter((a) => ANOMALY.includes(a.type)), {
+    type: (a) => ALERT_LABEL[a.type] ?? a.type, bin: (a) => a.bin_name, code: (a) => a.bin_code, at: (a) => Date.parse(a.created_at),
+  });
 
   async function resolve(id: number) {
     await api(`/alerts/${id}/resolve`, { method: 'POST' });
     reloadAlerts();
   }
+
+  const areaTable = useSort(stats?.areas ?? [], {
+    area: (a) => a.area, bins: (a) => a.bins, fill: (a) => a.avg_fill, rate: (a) => a.avg_rate_pct_h, coll: (a) => a.collections_7d,
+  });
 
   async function exportCsv() {
     const res = await fetch('/api/export/telemetry.csv', { headers: { authorization: `Bearer ${localStorage.getItem('token')}` } });
@@ -40,47 +58,35 @@ function DashboardBody() {
       {error && <div className="error">{error}</div>}
       <div className="kpis">
         <div className="kpi"><b>{bins.length}</b><span>Thùng đang theo dõi</span></div>
+        <div className="kpi"><b style={{ color: '#2f9e44' }}>{count('NORMAL')}</b><span>Bình thường</span></div>
         <div className="kpi"><b style={{ color: '#d64545' }}>{count('FULL')}</b><span>Đầy (≥ ngưỡng đầy)</span></div>
         <div className="kpi"><b style={{ color: '#e0a100' }}>{count('WARN')}</b><span>Sắp đầy</span></div>
         <div className="kpi"><b style={{ color: '#495057' }}>{count('OFFLINE')}</b><span>Mất kết nối</span></div>
         <div className="kpi"><b>{alerts?.length ?? 0}</b><span>Cảnh báo đang mở</span></div>
       </div>
 
-      <div className="grid">
-        <div className="card"><h2>Bản đồ thùng rác</h2><BinMap bins={bins} /></div>
-        <div className="card">
-          <h2>Cảnh báo đang mở</h2>
-          {!alerts?.length && <p className="muted">Không có cảnh báo.</p>}
-          {alerts?.map((a) => (
-            <div key={a.id} className="alert-item">
-              <div>
-                <span className={`badge s-${a.type === 'FULL' ? 'FULL' : a.type === 'WARN' ? 'WARN' : 'OFFLINE'}`}>{ALERT_LABEL[a.type]}</span>{' '}
-                <Link href={`/bins/${a.bin_id}`}>{a.bin_name}</Link> <span className="muted">({a.bin_code}) · {fmtTime(a.created_at)}</span>
-              </div>
-              <button onClick={() => resolve(a.id)}>Đã xử lý</button>
-            </div>
-          ))}
-        </div>
-      </div>
+      <div className="card"><h2>Bản đồ thùng rác</h2><BinMap bins={bins} /></div>
 
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
-          <h2>Danh sách ưu tiên thu gom</h2>
+          <h2>Danh sách thu gom</h2>
           <button onClick={exportCsv}>Xuất CSV 7 ngày</button>
         </div>
-        <div className="scroll">
+        <div className="table-box">
           <table>
-            <thead><tr><th>#</th><th>Thùng</th><th>Khu vực</th><th>Trạng thái</th><th>Mức đầy</th><th>Tốc độ</th><th>Dự kiến đầy</th><th>Cập nhật</th><th>Nguồn</th></tr></thead>
+            <thead><tr>{binTable.th('rank', '#')}{binTable.th('name', 'Thùng')}{binTable.th('area', 'Khu vực')}{binTable.th('state', 'Trạng thái')}
+              {binTable.th('fill', 'Mức đầy')}{binTable.th('rate', 'Tốc độ')}{binTable.th('eta', 'Dự kiến đầy')}{binTable.th('collected', 'Lần thu gần nhất')}{binTable.th('seen', 'Cập nhật')}{binTable.th('source', 'Nguồn')}</tr></thead>
             <tbody>
-              {bins.map((b, i) => (
+              {binTable.sorted.map((b) => (
                 <tr key={b.id}>
-                  <td>{i + 1}</td>
+                  <td>{rank.get(b.id)}</td>
                   <td><Link href={`/bins/${b.id}`}>{b.name}</Link><div className="muted">{b.code}</div></td>
                   <td>{b.area_name ?? '—'}</td>
                   <td><StateBadge state={b.state} />{b.open_alerts.includes('SENSOR_FAULT') && <div className="muted">⚠ cảm biến</div>}{b.lid_open && <div className="muted">nắp đang mở</div>}</td>
                   <td><FillBar fill={b.fill_pct} warn={b.warn_pct} full={b.full_pct} /></td>
                   <td>{b.rate_pct_h === null ? '—' : `${b.rate_pct_h} %/giờ`}</td>
                   <td>{fmtEta(b)}</td>
+                  <td>{b.last_collected_at ? <>{fmtAgo(b.last_collected_at)}{b.last_collected_pct !== null && <span className="muted"> (thu {b.last_collected_pct}%)</span>}</> : '—'}</td>
                   <td>{fmtAgo(b.last_seen)}</td>
                   <td>{b.source === 'REAL' ? 'Thật' : 'Mô phỏng'}</td>
                 </tr>
@@ -94,15 +100,18 @@ function DashboardBody() {
         <div className="grid">
           <div className="card">
             <h2>Theo khu vực</h2>
+            <div className="table-box">
             <table>
-              <thead><tr><th>Khu vực</th><th>Số thùng</th><th>Đầy TB</th><th>Tốc độ TB</th><th>Thu gom 7 ngày</th></tr></thead>
+              <thead><tr>{areaTable.th('area', 'Khu vực')}{areaTable.th('bins', 'Số thùng')}{areaTable.th('fill', 'Đầy TB')}
+                {areaTable.th('rate', 'Tốc độ TB')}{areaTable.th('coll', 'Thu gom 7 ngày')}</tr></thead>
               <tbody>
-                {stats.areas.map((a) => (
+                {areaTable.sorted.map((a) => (
                   <tr key={a.area}><td>{a.area}</td><td>{a.bins}</td><td>{fmtPct(a.avg_fill)}</td>
                     <td>{a.avg_rate_pct_h === null ? '—' : `${a.avg_rate_pct_h} %/giờ`}</td><td>{a.collections_7d}</td></tr>
                 ))}
               </tbody>
             </table>
+            </div>
             <h2 style={{ marginTop: 16 }}>Số lần thu gom mỗi ngày</h2>
             {!stats.collections_per_day.length && <p className="muted">Chưa có lần thu gom nào.</p>}
             {stats.collections_per_day.map((d) => <div key={d.day} className="row"><span style={{ width: 90 }}>{d.day}</span><b>{d.collections}</b></div>)}
@@ -116,6 +125,30 @@ function DashboardBody() {
           </div>
         </div>
       )}
+
+      <div className="card">
+        <h2>Bất thường ({anomalyTable.sorted.length})</h2>
+        <p className="muted">Cảm biến nghi ngờ (3 mẫu SUSPECT liên tiếp khi nắp đóng), giảm bất thường (mức đầy giảm nhưng chưa tới ngưỡng tính là thu gom), mất kết nối.</p>
+        {!anomalyTable.sorted.length ? <p className="muted">Không có trường hợp bất thường.</p> : (
+          <div className="table-box">
+            <table>
+              <thead><tr>{anomalyTable.th('type', 'Loại')}{anomalyTable.th('bin', 'Thùng')}{anomalyTable.th('code', 'Mã')}{anomalyTable.th('at', 'Từ lúc')}<th>Nguyên nhân và số liệu đo</th><th /></tr></thead>
+              <tbody>
+                {anomalyTable.sorted.map((a) => (
+                  <tr key={a.id}>
+                    <td><span className={`badge s-${a.type}`}>{ALERT_LABEL[a.type] ?? a.type}</span></td>
+                    <td><Link href={`/bins/${a.bin_id}`}>{a.bin_name}</Link></td>
+                    <td>{a.bin_code}</td>
+                    <td>{fmtTime(a.created_at)}</td>
+                    <td style={{ minWidth: 260 }}>{a.detail ?? <span className="muted">Không có số liệu (cảnh báo tạo trước khi có tính năng này)</span>}</td>
+                    <td><button onClick={() => resolve(a.id)}>Đã xử lý</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </>
   );
 }

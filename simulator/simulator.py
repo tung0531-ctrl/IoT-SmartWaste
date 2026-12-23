@@ -34,7 +34,7 @@ class SimBin:
         self.fill = random.uniform(5, 60)
         self.boot_id = int(time.time())
         self.seq = 0
-        self.cfg = {"empty_cm": 50.0, "full_cm": 10.0, "warn_pct": 70, "full_pct": 85, "period_s": 60}
+        self.cfg = {"empty_cm": 50.0, "full_cm": 2.0, "warn_pct": 30, "full_pct": 80, "period_s": 60}
         self.last_sent_fill = None
         self.last_sent_quality = None
         self.last_sent_at = 0.0

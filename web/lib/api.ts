@@ -5,15 +5,16 @@ export type State = 'FULL' | 'WARN' | 'NORMAL' | 'UNKNOWN' | 'OFFLINE';
 export type Bin = {
   id: number; code: string; name: string; area_id: number | null; area_name: string | null;
   lat: number | null; lng: number | null; height_cm: number; full_dist_cm: number; warn_pct: number; full_pct: number;
-  period_s: number; source: 'REAL' | 'SIMULATED'; status: 'ACTIVE' | 'HIDDEN'; image_url: string | null;
+  period_s: number; sample_s: number; change_pct: number; jump_pct: number; confirm_pct: number; tolerance_cm: number; drop_pct: number;
+  source: 'REAL' | 'SIMULATED'; status: 'ACTIVE' | 'HIDDEN';
   fill_pct: number | null; fill_at: string | null; awaiting_reading: boolean; last_seen: string | null;
-  lid_open: boolean | null; last_quality: string | null; last_collected_at: string | null;
+  lid_open: boolean | null; last_quality: string | null; last_collected_at: string | null; last_collected_pct: number | null;
   connection: 'ONLINE' | 'OFFLINE' | 'UNKNOWN'; state: State; rate_pct_h: number | null; eta: number | null;
   open_alerts: string[];
 };
 export type Alert = {
   id: number; bin_id: number; bin_code: string; bin_name: string; type: string; created_at: string;
-  resolved_at: string | null; resolved_by_name: string | null;
+  resolved_at: string | null; resolved_by_name: string | null; detail: string | null;
 };
 export type User = { id: number; name: string; role: 'ADMIN' | 'COLLECTOR' };
 
@@ -21,7 +22,7 @@ export const STATE_LABEL: Record<State, string> = {
   FULL: 'Đầy', WARN: 'Sắp đầy', NORMAL: 'Bình thường', UNKNOWN: 'Chưa có dữ liệu', OFFLINE: 'Mất kết nối',
 };
 export const ALERT_LABEL: Record<string, string> = {
-  WARN: 'Sắp đầy', FULL: 'Đầy', OFFLINE: 'Mất kết nối', SENSOR_FAULT: 'Cảm biến bất thường',
+  WARN: 'Sắp đầy', FULL: 'Đầy', OFFLINE: 'Mất kết nối', SENSOR_FAULT: 'Cảm biến bất thường', DROP: 'Giảm bất thường',
 };
 export const METHOD_LABEL: Record<string, string> = {
   AUTO_DETECT: 'Tự phát hiện', BUTTON: 'Nút trên thùng', MANUAL: 'Xác nhận trên web',

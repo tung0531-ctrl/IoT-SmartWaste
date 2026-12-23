@@ -10,8 +10,9 @@ smart-waste/
 ├─ firmware/smart_waste/      Code ESP32 (Arduino IDE)
 ├─ broker/                    Cấu hình Mosquitto, phân quyền (ACL), script tạo tài khoản
 ├─ backend/                   Node.js: nhận MQTT, lưu CSDL, cảnh báo, phân tích, REST + WebSocket
-├─ web/                       Next.js: bản đồ, ưu tiên thu gom, chi tiết thùng, giao diện nhân viên, quản trị
-└─ simulator/                 Python: thùng mô phỏng gửi dữ liệu cùng định dạng thùng thật
+├─ web/                       Next.js: Tổng quan, Thu gom, chi tiết thùng, Quản trị
+├─ simulator/                 Python (tuỳ chọn): thùng mô phỏng chạy riêng, dùng tài khoản MQTT từng thùng
+└─ danh-sach-cu-phap.md       Link, cổng, lệnh bật/tắt từng phần hạ tầng
 ```
 
 ## 1. Lắp phần cứng
@@ -84,10 +85,9 @@ Tạo tài khoản MQTT: một cho backend, một cho mỗi thùng (**tên tài 
 cd smart-waste\broker
 .\add-user.ps1 backend <mật-khẩu-backend>
 .\add-user.ps1 BIN-01 <mật-khẩu-thùng-thật>
-.\add-user.ps1 SIM-01 <mật-khẩu-mô-phỏng>
-.\add-user.ps1 SIM-02 <mật-khẩu-mô-phỏng>
-.\add-user.ps1 SIM-03 <mật-khẩu-mô-phỏng>
 ```
+
+Thùng mô phỏng do backend tự chạy nên **không cần tài khoản MQTT**. Chỉ khi dùng script Python ở mục 3.7 mới cần tạo thêm, ví dụ `.\add-user.ps1 SIM-01 <mật-khẩu-mô-phỏng>`.
 
 Nếu PowerShell chặn script, chạy một lần: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
@@ -129,13 +129,15 @@ Mở `http://localhost:3000` trên laptop, hoặc `http://<IP-laptop>:3000` trê
 
 ### 3.4 Khai báo thùng trên web
 
-Vào **Quản trị**:
-1. Thêm khu vực, ví dụ "Nhà A".
-2. Thêm thùng `BIN-01`, nguồn **Thùng thật**, nhập vị trí (vĩ độ, kinh độ) và khu vực.
-3. Thêm `SIM-01`, `SIM-02`, `SIM-03`, nguồn **Mô phỏng**.
-4. Tạo tài khoản **Nhân viên thu gom** cho người dùng điện thoại.
+Vào **Quản trị**, form "Thêm thùng" có 3 nhóm: thông tin thùng, hiệu chuẩn và ngưỡng, thông số đo và gửi.
+1. Thêm thùng `BIN-01`, nguồn **Thùng thật**, nhập vị trí (vĩ độ, kinh độ). Ô **Khu vực**: chọn khu vực có sẵn hoặc gõ tên mới (tự tạo).
+2. Thêm các thùng nguồn **Mô phỏng** (mã bất kỳ, ví dụ `BIN-02`), có vị trí để hiện trên bản đồ. Backend tự sinh dữ liệu cho chúng.
+3. Tạo tài khoản **Nhân viên thu gom** cho người dùng điện thoại.
 
-Mã thùng trên web phải trùng tên tài khoản MQTT, nếu không broker sẽ chặn hoặc backend bỏ qua dữ liệu.
+Mã thùng thật phải trùng tên tài khoản MQTT, nếu không broker sẽ chặn. Mã thùng không được trùng với bất kỳ thùng nào, kể cả thùng đã xoá.
+Mỗi dòng trong danh sách thùng có **Ẩn / Hiện lại** và **Xoá** (xoá mềm, giữ lịch sử); thùng đã xoá nằm ở mục "Thùng đã xoá", bấm **Khôi phục** để dùng lại.
+
+Các trang: **Tổng quan** (quản trị) có danh sách thu gom sắp được theo từng cột, lần thu gần nhất, thống kê theo khu vực và mục **Bất thường** (kèm nguyên nhân và số liệu đo); **Thu gom** (nhân viên và quản trị) có bản đồ và danh sách lọc theo khu vực, sắp theo mức đầy, phân trang; bấm tên thùng để xem chi tiết và xác nhận đã thu.
 
 ### 3.5 Nạp firmware ESP32
 
@@ -156,9 +158,13 @@ Trên **Quản trị**, dòng `BIN-01`:
 1. Thùng rỗng, nắp đóng → **Đo mốc rỗng**.
 2. Đặt một tấm bìa phẳng ở vạch bạn coi là đầy, nắp đóng → **Đo mốc đầy**.
 
-Backend lưu hai mốc và đẩy cấu hình xuống ESP32 (bản tin retained). Có thể nhập tay trong ô "Khoảng cách tới đáy khi rỗng / tới vạch đầy". Mốc đầy nên cách cảm biến ≥ 5 cm.
+Backend lưu hai mốc và đẩy cấu hình xuống ESP32 (bản tin retained). Có thể nhập tay trong ô "Khoảng cách tới đáy khi rỗng / tới vạch đầy". Mốc đầy mặc định cách cảm biến 2 cm.
 
 ### 3.7 Thùng mô phỏng
+
+Backend tự sinh dữ liệu cho **mọi thùng có nguồn "Mô phỏng"** đang dùng: chỉ cần thêm thùng trên trang Quản trị (chọn Nguồn = Mô phỏng), không cần tài khoản MQTT hay chạy script. Dữ liệu gồm mức đầy, khoảng cách, mở nắp bỏ rác, mẫu lỗi, sóng, pin, tự thu gom khi đầy. Trong `backend\.env`: `SIM_SPEED=30` (rác đầy nhanh gấp 30 lần), `SIMULATOR=off` để tắt.
+
+Script Python bên dưới chỉ cần khi muốn thử tài khoản MQTT riêng từng thùng, mất kết nối hoặc lỗi cảm biến; **không chạy cùng mã thùng với bộ mô phỏng trong backend** (đặt `SIMULATOR=off` hoặc dùng mã khác):
 
 ```powershell
 cd smart-waste\simulator
@@ -175,11 +181,11 @@ Muốn mô phỏng gửi nhanh hơn 60 s/lần, sửa **Chu kỳ gửi** của t
 ## 4. Luồng dữ liệu
 
 ```
-ESP32: mỗi 10 s, nắp đóng → đo 5 lần lấy trung vị → kiểm tra (OK/SUSPECT) → tính mức đầy
+ESP32: mỗi 10 s (đổi được), nắp đóng → đo 5 lần lấy trung vị → kiểm tra (OK/SUSPECT) → tính mức đầy
   → gửi khi đến chu kỳ 60 s, mức đầy đổi ≥ 5%, qua ngưỡng hoặc đổi chất lượng
   → hàng đợi RAM 200 bản ghi, gửi QoS 1, chỉ xoá khi broker xác nhận (mất mạng vẫn đo, có mạng gửi bù)
 Mosquitto: tài khoản + ACL theo thùng; LWT báo offline sau ~45 s mất liên lạc
-Backend: kiểm tra schema → chống trùng UNIQUE(bin_id, boot_id, seq) → lưu → phát hiện thu gom
+Backend: kiểm tra schema → chống trùng UNIQUE(bin_id, boot_id, seq) → lưu → phát hiện thu gom / giảm bất thường
   → cảnh báo → báo web qua WebSocket; PUBACK chỉ gửi sau khi ghi CSDL xong
 Web: REST (đăng nhập JWT) + WebSocket để tự cập nhật
 ```
@@ -189,14 +195,15 @@ Web: REST (đăng nhập JWT) + WebSocket để tự cập nhật
 | `smartwaste/bins/{mã}/telemetry` | thùng → server | `boot_id, seq, age_ms, distance_cm, fill_pct, lid_open, quality, rssi, battery_v, source` |
 | `smartwaste/bins/{mã}/event` | thùng → server | Nút "đã thu": `{"type":"COLLECTION", boot_id, seq, age_ms}` |
 | `smartwaste/bins/{mã}/status` | thùng → server | `online` / `offline` (LWT, retained) |
-| `smartwaste/bins/{mã}/config` | server → thùng | `empty_cm, full_cm, warn_pct, full_pct, period_s` (retained) |
+| `smartwaste/bins/{mã}/config` | server → thùng | `empty_cm, full_cm, warn_pct, full_pct, period_s, sample_s, change_pct, jump_pct, confirm_pct, tolerance_cm` (retained) |
 | `smartwaste/bins/{mã}/cmd` | server → thùng | `ping`, `calibrate` (`target: empty/full`), `collected` (mô phỏng) |
 | `smartwaste/bins/{mã}/reply` | thùng → server | Kết quả `ping` / `calibrate` |
 
 **Quy tắc chính:**
-- Mẫu **SUSPECT**: cảm biến không đo được, ngoài khoảng hiệu chuẩn ±3 cm, hoặc mức đầy nhảy ≥ 30% mà nắp không mở. Mẫu nhảy được chấp nhận nếu mẫu kế tiếp xác nhận (lệch < 5%).
+- Mẫu **SUSPECT**: cảm biến không đo được, gần cảm biến hơn vạch đầy quá sai số cho phép (mặc định 5 cm) (xa hơn mốc rỗng thì tính 0%), hoặc mức đầy nhảy ≥ 30% mà nắp không mở. Mẫu nhảy được chấp nhận nếu mẫu kế tiếp xác nhận (lệch < 5%).
 - **Thu gom**: mức đầy giảm ≥ 30% sau khi nắp mở, nút trên thùng, hoặc nút "Đã thu" trên web. Các ghi nhận trong 10 phút được gộp làm một, nên không bị đếm hai lần.
-- **Cảnh báo**: sắp đầy ≥ 70%, đầy ≥ 85% (đổi được theo từng thùng); mất kết nối (LWT, hoặc im lặng quá 2 chu kỳ); 3 mẫu SUSPECT liên tiếp khi nắp đóng.
+- **Cảnh báo**: sắp đầy ≥ 30%, đầy ≥ 80% (mặc định, đổi được theo từng thùng); mất kết nối (LWT, hoặc im lặng quá 2 chu kỳ); 3 mẫu SUSPECT liên tiếp khi nắp đóng; mức đầy giảm từ 5% tới dưới 30% (giảm bất thường).
+- Mọi con số ở trên (chu kỳ đo, % gửi ngay, % nhảy, % xác nhận, sai số cm, % giảm tính là thu gom, ngưỡng) là cấu hình của từng thùng, sửa trên trang **Quản trị**, ESP32 nhận ngay không cần nạp lại.
 - **Phân tích**: tốc độ đầy = hồi quy tuyến tính các mẫu OK từ lần thu gom gần nhất (tối đa 24 giờ); thời điểm dự kiến đầy; ưu tiên: đầy → sắp đầy → bình thường, cùng nhóm thì thùng sắp chạm ngưỡng sớm hơn đứng trước.
 - **Thời điểm đo**: ESP32 không cần đồng hồ (không phụ thuộc Internet/NTP). Mỗi bản tin mang `age_ms` = tuổi của mẫu; server tính `measured_at = lúc nhận − age_ms`, nên mẫu gửi bù vẫn đúng giờ.
 
@@ -208,19 +215,19 @@ Web: REST (đăng nhập JWT) + WebSocket để tự cập nhật
 | F2, N3 | Tắt router 5 phút: Serial thấy `queue` tăng; bật lại → hàng đợi về 0, biểu đồ không bị hổng, không trùng |
 | F3 | Sửa ngưỡng/chu kỳ trên Quản trị → Serial in `Cau hinh moi` |
 | F4, N4 | Rút điện ESP32 → khoảng 45 s sau bản đồ chuyển "Mất kết nối" |
-| F5, N2 | Đổ rác vượt 70%/85%, rút dây ECHO → cảnh báo hiện trên Tổng quan |
+| F5, N2 | Đổ rác vượt 30%/80%, rút dây ECHO → cảnh báo hiện trên Tổng quan |
 | F6 | Đổ rác 10 lần → trang chi tiết thùng đếm 10 lần thu gom |
 | F7 | `npm test` trong backend (dữ liệu tốc độ biết trước), nút **Xuất CSV** |
-| F8 | Chạy simulator: thùng đầy/sắp đầy luôn ở đầu danh sách và trang Thu gom |
-| N5 | Thêm SIM-04…SIM-10 (tài khoản + khai báo web), chạy `--bins SIM-01,...,SIM-10` |
+| F8 | Thùng mô phỏng: thùng đầy/sắp đầy luôn ở đầu danh sách thu gom và trang Thu gom (sắp "Ưu tiên thu gom") |
+| N5 | Thêm ≥ 10 thùng nguồn Mô phỏng trên Quản trị (đã chạy 25 thùng + BIN-01) |
 | N6 | Chạy liên tục 168 giờ bằng adapter 5 V; xuất CSV để làm bằng chứng |
 
 ## 6. Khác với báo cáo và giới hạn
 
 - **TRIG ở GPIO23** thay vì GPIO5 (GPIO5 là chân khởi động).
 - **Chưa bật TLS/HTTPS** (rủi ro R6): đã có tài khoản và ACL riêng từng thùng, đăng nhập JWT, giới hạn đăng nhập sai. Chỉ chạy trong mạng LAN tin cậy; bật TLS trước khi đưa ra ngoài lab.
-- Bảng `bins` thêm cột `image_url` cho ảnh minh hoạ (F4) và `period_s` cho chu kỳ gửi.
-- Gợi ý thứ tự đi dùng "đi tới thùng gần nhất", không tối ưu lộ trình (ngoài phạm vi báo cáo).
+- Bảng `bins` thêm cột `period_s` cho chu kỳ gửi và các tham số đo; không dùng ảnh minh hoạ.
+- Backend vẫn tính thứ tự đi "tới thùng gần nhất" (`/api/priority`, trường `route`) nhưng giao diện chưa hiện; không tối ưu lộ trình (ngoài phạm vi báo cáo).
 - Nền bản đồ OpenStreetMap cần Internet; không có mạng thì các điểm vẫn hiện trên nền trống.
 - Hàng đợi trên ESP32 nằm trong RAM: mất Wi-Fi thì giữ được (khoảng 200 bản ghi ≈ 3 giờ), mất điện thì mất phần chưa gửi.
 

@@ -5,7 +5,8 @@ import { initSchema, q } from './db.ts';
 import { hashPassword } from './auth.ts';
 import { api } from './api.ts';
 import { startMqtt } from './mqtt.ts';
-import { type Bin, connection, lastSeen, loadLastSeen, openAlert } from './state.ts';
+import { startSimulator } from './sim.ts';
+import { type Bin, clock, connection, lastSeen, loadLastSeen, openAlert } from './state.ts';
 import { attachWebSocket, broadcast } from './ws.ts';
 
 for (const key of ['DATABASE_URL', 'MQTT_URL', 'MQTT_USER', 'MQTT_PASSWORD', 'JWT_SECRET', 'ADMIN_EMAIL', 'ADMIN_PASSWORD']) {
@@ -37,13 +38,14 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 const server = createServer(app);
 attachWebSocket(server);
 startMqtt();
+startSimulator();
 
 // Phát hiện thiết bị im lặng quá 2 chu kỳ gửi (bổ sung cho LWT của broker)
 setInterval(async () => {
   try {
     for (const bin of await q<Bin>(`SELECT * FROM bins WHERE status = 'ACTIVE'`)) {
       if (lastSeen.has(bin.id) && connection(bin) === 'OFFLINE') {
-        await openAlert(bin, 'OFFLINE');
+        await openAlert(bin, 'OFFLINE', `Không nhận được tin từ ${clock(lastSeen.get(bin.id)!)} (quá 2 chu kỳ gửi ${bin.period_s} s)`);
         broadcast({ type: 'changed', bin_id: bin.id });
       }
     }

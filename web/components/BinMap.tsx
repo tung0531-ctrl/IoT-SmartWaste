@@ -7,11 +7,12 @@ const COLOR = { FULL: '#d64545', WARN: '#e0a100', NORMAL: '#2f9e44', UNKNOWN: '#
 const escape = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 // Bản đồ OpenStreetMap (cần Internet để tải nền bản đồ; không có mạng thì các điểm vẫn hiện trên nền trống)
-export function BinMap({ bins, height = 360 }: { bins: Bin[]; height?: number }) {
+// fitKey: đổi giá trị (vd. khu vực đang lọc) thì bản đồ tự căn lại theo các thùng đang hiện
+export function BinMap({ bins, height = 360, fitKey = '' }: { bins: Bin[]; height?: number; fitKey?: string }) {
   const box = useRef<HTMLDivElement>(null);
   const map = useRef<LeafletMap | null>(null);
   const layer = useRef<LayerGroup | null>(null);
-  const fitted = useRef(false);
+  const fitted = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -45,9 +46,9 @@ export function BinMap({ bins, height = 360 }: { bins: Bin[]; height?: number })
         .bindTooltip(fmtPct(b.fill_pct), { permanent: true, direction: 'top', offset: [0, -10] })
         .addTo(layer.current);
     }
-    if (points.length && !fitted.current) {
+    if (points.length && fitted.current !== fitKey) {
       map.current.fitBounds(points, { padding: [40, 40], maxZoom: 18 });
-      fitted.current = true;
+      fitted.current = fitKey;
     }
   }
 
