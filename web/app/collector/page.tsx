@@ -1,15 +1,20 @@
 'use client';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { BinMap } from '@/components/BinMap';
 import { FillBar, Shell, StateBadge } from '@/components/Shell';
-import { type Bin, fmtAgo, fmtEta, useLive } from '@/lib/api';
+import { api, type Bin, fmtAgo, fmtEta, type Place, type RoutePlan, useLive } from '@/lib/api';
 
 const PAGE_SIZE = 10;
 const NO_AREA = '— chưa gán —';
+const km = (m: number) => `${(m / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} km`;
+const minutes = (s: number) => {
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} phút` : `${Math.floor(m / 60)} giờ ${m % 60} phút`;
+};
 
 // Trang thu gom cho nhân viên và quản trị: bản đồ và danh sách mọi thùng đang dùng (không gồm thùng ẩn),
-// lọc theo khu vực, sắp theo mức đầy, chia trang. Xác nhận đã thu ở trang chi tiết thùng.
+// lọc theo khu vực, sắp theo mức đầy, chia trang, tìm đường tối ưu qua các thùng đang hiện. Xác nhận đã thu ở trang chi tiết thùng.
 export default function CollectorPage() {
   return <Shell><Collector /></Shell>;
 }
@@ -19,6 +24,15 @@ function Collector() {
   const [area, setArea] = useState('');
   const [order, setOrder] = useState<'priority' | 'desc' | 'asc'>('priority');
   const [page, setPage] = useState(1);
+  const [planning, setPlanning] = useState(false);
+  const [start, setStart] = useState<Place | null>(null);
+  const [end, setEnd] = useState<Place | null>(null);
+  const [picking, setPicking] = useState<'start' | 'end' | null>(null);
+  const [route, setRoute] = useState<RoutePlan | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [routeError, setRouteError] = useState('');
+  const mapCard = useRef<HTMLDivElement>(null);
+  const job = useRef(0); // bỏ kết quả của lần tìm cũ khi người dùng đã đổi điểm hoặc bộ lọc
 
   const items = data?.items ?? [];
   const areas = [...new Set(items.map((b) => b.area_name ?? NO_AREA))].sort((a, b) => a.localeCompare(b, 'vi'));
@@ -30,16 +44,115 @@ function Collector() {
   const current = Math.min(page, pages);
   const shown = sorted.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
 
+  const located = filtered.filter((b) => b.lat !== null && b.lng !== null);
+  const stops = located.filter((b) => b.id !== start?.binId && b.id !== end?.binId);
+  const names = route && start && end
+    ? [start.label, ...route.order.map((id) => items.find((b) => b.id === id)?.name ?? `Thùng #${id}`), end.label] : [];
+
+  function clearRoute() {
+    job.current++;
+    setRoute(null);
+    setBusy(false);
+    setRouteError('');
+  }
+  function setPlace(which: 'start' | 'end', place: Place | null) {
+    (which === 'start' ? setStart : setEnd)(place);
+    setPicking(null);
+    clearRoute();
+  }
+  async function findRoute() {
+    if (!start || !end) return;
+    clearRoute();
+    const id = job.current;
+    setBusy(true);
+    try {
+      const plan = await api<RoutePlan>('/route', { method: 'POST', json: {
+        start: { lat: start.lat, lng: start.lng }, end: { lat: end.lat, lng: end.lng }, bin_ids: stops.map((b) => b.id),
+      } });
+      if (id === job.current) setRoute(plan);
+    } catch (e) {
+      if (id === job.current) setRouteError((e as Error).message);
+    }
+    if (id === job.current) setBusy(false);
+  }
+  const placeField = (which: 'start' | 'end', label: string, place: Place | null) => (
+    <div>
+      <label>{label}
+        <select value={place ? place.binId ?? 'map' : ''} onChange={(e) => {
+          const b = located.find((x) => x.id === Number(e.target.value));
+          if (e.target.value !== 'map') setPlace(which, b ? { lat: b.lat!, lng: b.lng!, label: b.name, binId: b.id } : null);
+        }}>
+          <option value="">— chọn thùng —</option>
+          {place && !place.binId && <option value="map">{place.label}</option>}
+          {[...located].sort((x, y) => x.code.localeCompare(y.code, 'vi', { numeric: true })).map((b) => <option key={b.id} value={b.id}>{b.name} ({b.code})</option>)}
+        </select>
+      </label>
+      <button type="button" style={{ marginTop: 6 }} aria-pressed={picking === which} onClick={() => setPicking(picking === which ? null : which)}>
+        {picking === which ? 'Bấm vào bản đồ… (huỷ)' : 'Chọn trên bản đồ'}
+      </button>
+    </div>
+  );
+
   return (
     <>
       <h1>Thu gom</h1>
       {error && <div className="error">{error}</div>}
-      <div className="card"><h2>Bản đồ thùng rác</h2><BinMap bins={filtered} height={300} fitKey={area} /></div>
+      <div className="card" ref={mapCard}>
+        <h2>Bản đồ thùng rác</h2>
+        <BinMap bins={filtered} height={planning ? 440 : 300} fitKey={area} route={route} start={start} end={end}
+          onPick={picking ? (p) => setPlace(picking, { ...p, label: `Điểm trên bản đồ (${p.lat.toFixed(4)}, ${p.lng.toFixed(4)})` }) : undefined} />
+        {planning && (
+          <div style={{ marginTop: 12 }}>
+            <div className="form" style={{ alignItems: 'start' }}>
+              {placeField('start', 'Điểm bắt đầu', start)}
+              {placeField('end', 'Điểm kết thúc', end)}
+            </div>
+            <div className="row" style={{ marginTop: 10 }}>
+              <button className="primary" disabled={!start || !end || busy} onClick={findRoute}>{busy ? 'Đang tìm…' : 'Tìm đường'}</button>
+              <button onClick={() => { clearRoute(); setPicking(null); setStart(null); setEnd(null); setPlanning(false); }}>Đóng</button>
+              <span className="muted">Đi qua {located.length} thùng đang hiện ({area || 'tất cả khu vực'}).
+                {filtered.length > located.length && ` Bỏ qua ${filtered.length - located.length} thùng chưa có tọa độ: ${filtered.filter((b) => !located.includes(b)).map((b) => b.name).join(', ')}.`}</span>
+            </div>
+            {routeError && <div className="error" role="alert">{routeError}</div>}
+            {route && (
+              <div style={{ marginTop: 12 }} aria-live="polite">
+                <p style={{ margin: '0 0 6px' }}><b>{km(route.distance_m)}</b> · khoảng <b>{minutes(route.duration_s)}</b> chạy xe · {route.exact
+                  ? 'thứ tự chắc chắn tối ưu' : 'thứ tự tốt nhất tìm được (nhiều thùng, không chứng minh được là tối ưu tuyệt đối)'}</p>
+                <div className="table-box" style={{ maxHeight: 300 }}>
+                  <table>
+                    <thead><tr><th>Thứ tự</th><th>Điểm</th><th>Chặng tới đây</th></tr></thead>
+                    <tbody>
+                      {names.map((name, i) => (
+                        <tr key={i}>
+                          <td>{i === 0 ? 'Đầu' : i === names.length - 1 ? 'Cuối' : i}</td><td>{name}</td>
+                          <td>{i === 0 ? '—' : `${km(route.legs[i - 1].distance_m)} · ${minutes(route.legs[i - 1].duration_s)}`}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="muted">Thời gian chưa tính kẹt xe và lúc dừng đổ rác. Tuyến đường: <a href="https://project-osrm.org" target="_blank" rel="noreferrer">OSRM</a>, dữ liệu © OpenStreetMap (ODbL).</p>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
       <div className="card">
-        <h2>Danh sách các thùng ({sorted.length})</h2>
+        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
+          <h2 style={{ margin: 0 }}>Danh sách các thùng ({sorted.length})</h2>
+          <button className="primary" onClick={() => {
+            setPlanning(true);
+            setTimeout(() => mapCard.current?.scrollIntoView()); // chờ phần chọn điểm hiện ra rồi mới cuộn, nếu không sẽ lệch
+          }}>Tìm đường tối ưu</button>
+        </div>
         <div className="row" style={{ marginBottom: 8 }}>
           <label>Khu vực{' '}
-            <select value={area} onChange={(e) => { setArea(e.target.value); setPage(1); }}>
+            <select value={area} onChange={(e) => {
+              setArea(e.target.value); setPage(1); clearRoute();
+              // giữ điểm chọn trên bản đồ (vd. bãi xe), bỏ thùng có thể đã ra ngoài bộ lọc
+              if (start?.binId) setStart(null);
+              if (end?.binId) setEnd(null);
+            }}>
               <option value="">Tất cả</option>
               {areas.map((a) => <option key={a} value={a}>{a}</option>)}
             </select>

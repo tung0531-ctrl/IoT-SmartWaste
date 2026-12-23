@@ -7,6 +7,7 @@ import { clearConfig, publishConfig, sendCommand } from './mqtt.ts';
 import { type Bin, binSummaries, getBin, priority, recordCollection } from './state.ts';
 import { broadcast } from './ws.ts';
 import { simCollected } from './sim.ts';
+import { MAX_STOPS, planRoute } from './route.ts';
 
 export const api = express.Router();
 const TZ = () => process.env.TZ_NAME || 'Asia/Ho_Chi_Minh';
@@ -198,6 +199,26 @@ api.get('/priority', async (req, res) => {
   const lng = Number(req.query.lng);
   const start = Number.isFinite(lat) && Number.isFinite(lng) && req.query.lat && req.query.lng ? { lat, lng } : null;
   res.json(await priority(start));
+});
+
+// ---------- Tìm đường tối ưu ----------
+const point = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) });
+const routeInput = z.object({
+  start: point, end: point,
+  bin_ids: z.array(z.number().int().positive()).max(MAX_STOPS, `Mỗi tuyến tối đa ${MAX_STOPS} thùng, hãy lọc theo khu vực`),
+});
+api.post('/route', async (req, res) => {
+  const body = routeInput.safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: body.error.issues[0].message });
+  const { start, end, bin_ids } = body.data;
+  const stops = await q<{ id: number; lat: number; lng: number }>(
+    `SELECT id, lat, lng FROM bins WHERE id = ANY($1) AND status = 'ACTIVE' AND lat IS NOT NULL AND lng IS NOT NULL ORDER BY id`, [bin_ids]);
+  try {
+    res.json(await planRoute(start, end, stops));
+  } catch (e) {
+    console.error('[tim duong]', (e as Error).message);
+    res.status(502).json({ error: 'Không tìm được đường: máy chủ bản đồ không phản hồi hoặc có điểm không tới được. Thử lại sau.' });
+  }
 });
 
 // ---------- Khu vực ----------

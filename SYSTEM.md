@@ -193,6 +193,7 @@ Mọi hằng số nghiệp vụ nằm ở đầu `backend/src/analytics.ts` và 
 | `POST /bins/:id/collections` | đăng nhập | Xác nhận thu gom (MANUAL); thùng mô phỏng về gần 0% (`simCollected`, và `cmd: collected` cho script Python) |
 | `POST /bins/:id/command` | ADMIN | `{cmd: "ping"}` hoặc `{cmd: "calibrate", target}`; phản hồi về qua WebSocket |
 | `GET /priority?lat=&lng=` | đăng nhập | `{items: danh sách ưu tiên, route: thứ tự đi}` |
+| `POST /route` `{start, end, bin_ids}` | đăng nhập | Tìm đường tối ưu qua tối đa 98 thùng (`route.ts`). Trả `order, legs, distance_m, duration_s, path, exact`. 502 nếu OSRM không phản hồi |
 | `GET /areas`; `POST /areas`, `PUT /areas/:id` | đăng nhập; ADMIN | Khu vực |
 | `GET /alerts` (`?status=all`); `POST /alerts/:id/resolve` | đăng nhập | Cảnh báo |
 | `GET /stats` | đăng nhập | Theo khu vực, thu gom/ngày, mức đầy và thu gom theo giờ (7 ngày) |
@@ -208,7 +209,7 @@ Mọi hằng số nghiệp vụ nằm ở đầu `backend/src/analytics.ts` và 
 | `/login` | mọi người | Đăng nhập; ADMIN vào `/`, COLLECTOR vào `/collector` |
 | `/` | ADMIN | Chỉ số tổng (đang theo dõi, bình thường, đầy, sắp đầy, mất kết nối, số cảnh báo mở), bản đồ (OpenStreetMap, cần Internet cho nền), "Danh sách thu gom" và "Theo khu vực" có thanh cuộn riêng và bấm tiêu đề cột để sắp tăng/giảm, thống kê, xuất CSV; cuối trang mục "Bất thường" (cảm biến nghi ngờ, giảm bất thường, mất kết nối) kèm nguyên nhân và số liệu đo (`alerts.detail`), có nút "Đã xử lý"; Danh sách thu gom có cột "Lần thu gần nhất" (bao lâu trước, thu bao nhiêu %) |
 | `/bins/[id]` | đăng nhập | Vị trí, mức đầy, tốc độ, dự kiến đầy, lần thu gom gần nhất, biểu đồ 6 giờ / 24 giờ / 7 ngày, nút xác nhận thu gom |
-| `/collector` | ADMIN và COLLECTOR | Bản đồ màu theo trạng thái; danh sách mọi thùng không ẩn, lọc theo khu vực (bản đồ cũng chỉ hiện và căn theo khu vực đang lọc), sắp theo ưu tiên hoặc mức đầy tăng/giảm, 10 thùng mỗi trang. Xác nhận đã thu ở trang chi tiết thùng |
+| `/collector` | ADMIN và COLLECTOR | Bản đồ màu theo trạng thái; danh sách mọi thùng không ẩn, lọc theo khu vực (bản đồ cũng chỉ hiện và căn theo khu vực đang lọc), sắp theo ưu tiên hoặc mức đầy tăng/giảm, 10 thùng mỗi trang. Nút "Tìm đường tối ưu": chọn điểm đầu/cuối (thùng hoặc bấm bản đồ), tối ưu tổng quãng đường; tuyến tô màu trên đường, thùng đánh số thứ tự. Xác nhận đã thu ở trang chi tiết thùng |
 | `/admin` | ADMIN | Một form thùng chia 3 nhóm (thông tin thùng, hiệu chuẩn và ngưỡng, thông số đo và gửi); khu vực chọn hoặc gõ tên mới ngay trong form (`area_name`, tự tạo nếu chưa có, không phân biệt hoa thường); ẩn/hiện lại/xoá mềm/khôi phục thùng; tài khoản; ping và hiệu chuẩn thùng thật |
 
 Token lưu trong `localStorage`. Trang tự làm mới khi có WebSocket, dự phòng 30 s/lần.
@@ -223,6 +224,7 @@ Token lưu trong `localStorage`. Trang tự làm mới khi có WebSocket, dự p
 | `JWT_SECRET` | Chuỗi ngẫu nhiên ≥ 32 ký tự (backend từ chối khởi động nếu thiếu) |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Tài khoản quản trị tạo khi bảng `users` còn trống |
 | `TZ_NAME` | Múi giờ thống kê |
+| `OSRM_URL` | Máy chủ tìm đường; trống thì dùng `https://router.project-osrm.org` (máy chủ thử nghiệm công khai, tọa độ thùng được gửi tới đó) |
 
 Web: `BACKEND_URL` (chuyển tiếp `/api`), `NEXT_PUBLIC_BACKEND_PORT` (cổng WebSocket, áp dụng lúc build).
 
@@ -269,6 +271,7 @@ Web: `BACKEND_URL` (chuyển tiếp `/api`), `NEXT_PUBLIC_BACKEND_PORT` (cổng 
 | 23/12/2026 | Tổng quan bỏ khung cảnh báo đang mở (giữ ô đếm), đổi tên "Danh sách thu gom", bảng cuộn riêng + sắp theo cột; trang Thu gom bỏ "Cần thu gom", thêm lọc khu vực, sắp mức đầy, phân trang | Người dùng yêu cầu |
 | 23/12/2026 | Thêm cảnh báo `DROP` (giảm 5–30%), mục "Bất thường" cuối Tổng quan, bản đồ trang Thu gom theo bộ lọc. Mô phỏng thêm thu gom khi sắp đầy và đôi khi giảm 8–23% | Người dùng: giảm ≥ 30% là thu gom, giảm ít hơn là cảnh báo |
 | 23/12/2026 | Cột `alerts.detail`: giảm bất thường ghi mức trước → sau, mức giảm, khoảng cách; cảm biến nghi ngờ ghi 3 số đo; mất kết nối ghi giờ tin cuối hoặc LWT. API `/bins` trả `last_collected_pct` (mức trước thu − mức sau thu, thiếu mức sau thì lấy mẫu OK đầu tiên sau lúc thu). Mô phỏng khởi động lại sau một lần thu chưa kịp đo thì bắt đầu từ gần 0% | Người dùng muốn rõ nguyên nhân bất thường và lượng rác mỗi lần thu |
+| 23/12/2026 | Tìm đường tối ưu: OSRM cho bảng quãng đường và hình tuyến; thứ tự tự tính bằng quy hoạch động Held–Karp (≤ 15 thùng, chắc chắn tối ưu) hoặc tìm kiếm cục bộ lặp 0,4 s (nhiều hơn). Không tính kẹt xe | Người dùng chọn hướng mã nguồn mở, không phụ thuộc API trả phí. Đối chiếu bộ giải chính xác HiGHS trên 25 thùng: trùng lời giải tối ưu. Chỉ tối ưu quãng đường: khi chưa có dữ liệu kẹt xe, tối ưu thời gian chênh trung bình chưa tới 1% |
 
 ## 13. Việc còn mở
 

@@ -115,7 +115,7 @@ function Admin() {
 
       <div className="card">
         <h2>Danh sách thùng</h2>
-        <div className="scroll">
+        <div className="table-box">
           <table>
             <thead><tr><th>Mã</th><th>Tên</th><th>Khu vực</th><th>Trạng thái</th><th>Hiệu chuẩn</th><th>Ngưỡng</th><th></th></tr></thead>
             <tbody>
@@ -170,9 +170,9 @@ function Admin() {
             <label>Vai trò<select name="role"><option value="COLLECTOR">Nhân viên thu gom</option><option value="ADMIN">Quản trị</option></select></label>
             <button className="primary">Tạo tài khoản</button>
           </form>
-          <table style={{ marginTop: 12 }}><tbody>
+          <div className="table-box" style={{ marginTop: 12 }}><table><tbody>
             {users?.map((u) => <tr key={u.id}><td>{u.name}</td><td>{u.email}</td><td>{u.role === 'ADMIN' ? 'Quản trị' : 'Nhân viên'}</td></tr>)}
-          </tbody></table>
+          </tbody></table></div>
         </div>
     </>
   );

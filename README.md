@@ -137,7 +137,7 @@ Vào **Quản trị**, form "Thêm thùng" có 3 nhóm: thông tin thùng, hiệ
 Mã thùng thật phải trùng tên tài khoản MQTT, nếu không broker sẽ chặn. Mã thùng không được trùng với bất kỳ thùng nào, kể cả thùng đã xoá.
 Mỗi dòng trong danh sách thùng có **Ẩn / Hiện lại** và **Xoá** (xoá mềm, giữ lịch sử); thùng đã xoá nằm ở mục "Thùng đã xoá", bấm **Khôi phục** để dùng lại.
 
-Các trang: **Tổng quan** (quản trị) có danh sách thu gom sắp được theo từng cột, lần thu gần nhất, thống kê theo khu vực và mục **Bất thường** (kèm nguyên nhân và số liệu đo); **Thu gom** (nhân viên và quản trị) có bản đồ và danh sách lọc theo khu vực, sắp theo mức đầy, phân trang; bấm tên thùng để xem chi tiết và xác nhận đã thu.
+Các trang: **Tổng quan** (quản trị) có danh sách thu gom sắp được theo từng cột, lần thu gần nhất, thống kê theo khu vực và mục **Bất thường** (kèm nguyên nhân và số liệu đo); **Thu gom** (nhân viên và quản trị) có bản đồ và danh sách lọc theo khu vực, sắp theo mức đầy, phân trang, nút **Tìm đường tối ưu** qua các thùng đang hiện; bấm tên thùng để xem chi tiết và xác nhận đã thu.
 
 ### 3.5 Nạp firmware ESP32
 
@@ -227,7 +227,7 @@ Web: REST (đăng nhập JWT) + WebSocket để tự cập nhật
 - **TRIG ở GPIO23** thay vì GPIO5 (GPIO5 là chân khởi động).
 - **Chưa bật TLS/HTTPS** (rủi ro R6): đã có tài khoản và ACL riêng từng thùng, đăng nhập JWT, giới hạn đăng nhập sai. Chỉ chạy trong mạng LAN tin cậy; bật TLS trước khi đưa ra ngoài lab.
 - Bảng `bins` thêm cột `period_s` cho chu kỳ gửi và các tham số đo; không dùng ảnh minh hoạ.
-- Backend vẫn tính thứ tự đi "tới thùng gần nhất" (`/api/priority`, trường `route`) nhưng giao diện chưa hiện; không tối ưu lộ trình (ngoài phạm vi báo cáo).
+- **Tìm đường tối ưu** (trang Thu gom) cần Internet và gửi tọa độ thùng tới máy chủ OSRM công khai (chỉ dùng cho thử nghiệm, ít lượt gọi); dùng lâu dài thì tự cài OSRM và đặt `OSRM_URL` trong `backend\.env`. Chưa tính kẹt xe, giờ cấm tải. Tối ưu tổng quãng đường; giữa hai điểm vẫn là đường OSRM coi là nhanh nhất.
 - Nền bản đồ OpenStreetMap cần Internet; không có mạng thì các điểm vẫn hiện trên nền trống.
 - Hàng đợi trên ESP32 nằm trong RAM: mất Wi-Fi thì giữ được (khoảng 200 bản ghi ≈ 3 giờ), mất điện thì mất phần chưa gửi.
 

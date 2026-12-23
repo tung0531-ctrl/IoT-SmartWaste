@@ -12,6 +12,11 @@ export type Bin = {
   connection: 'ONLINE' | 'OFFLINE' | 'UNKNOWN'; state: State; rate_pct_h: number | null; eta: number | null;
   open_alerts: string[];
 };
+export type Place = { lat: number; lng: number; label: string; binId?: number };
+export type RoutePlan = {
+  order: number[]; exact: boolean; distance_m: number; duration_s: number;
+  legs: { distance_m: number; duration_s: number }[]; path: [number, number][];
+};
 export type Alert = {
   id: number; bin_id: number; bin_code: string; bin_name: string; type: string; created_at: string;
   resolved_at: string | null; resolved_by_name: string | null; detail: string | null;
